@@ -221,11 +221,6 @@ export function CustomMultiplayer({
 
   // Manage WebSocket connection + auto-reconnect
   useEffect(() => {
-    // In production static hosting (e.g. Netlify), skip WebSocket connection attempts to /ws entirely
-    if (import.meta.env.PROD) {
-      return;
-    }
-
     let closedByUnmount = false;
     let reconnectTimer: number | null = null;
     let reconnectAttempts = 0;
@@ -444,7 +439,45 @@ export function CustomMultiplayer({
       if (wsConnected) {
         emitCreate();
       } else {
-        pendingActionRef.current = emitCreate;
+        // Fallback when WebSocket is not connected: initialize room locally
+        setLiveRoom({
+          roomId,
+          roomCode,
+          hostUid: profile.uid,
+          subjectId: selectedSubjectId,
+          subjectName: subjName,
+          difficulty,
+          questionCount: shuffled.length,
+          timePerQuestion,
+          maxPlayers,
+          status: 'waiting',
+          players: [
+            {
+              uid: profile.uid,
+              displayName: profile.displayName,
+              playerId: profile.playerId,
+              avatarUrl: profile.avatarUrl,
+              isReady: true,
+              score: 0,
+              correctCount: 0,
+              connected: true,
+              hasAnsweredCurrent: false,
+            },
+          ],
+          currentQuestion: shuffled[0]
+            ? {
+                index: 0,
+                total: shuffled.length,
+                id: shuffled[0].id,
+                questionText: shuffled[0].questionText,
+                imageUrl: shuffled[0].imageUrl || '',
+                options: shuffled[0].options,
+                endsAt: Date.now() + timePerQuestion * 1000,
+                serverNow: Date.now(),
+              }
+            : null,
+        });
+        activeRoomCodeRef.current = roomCode;
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to create room.');
@@ -491,13 +524,71 @@ export function CustomMultiplayer({
       // Room might still be active in WebSocket server memory
     }
 
-    sendWs({
-      type: 'room:join',
-      roomCode: code,
-      displayName: profile.displayName,
-      playerId: profile.playerId,
-      avatarUrl: profile.avatarUrl,
-    });
+    if (wsConnected) {
+      sendWs({
+        type: 'room:join',
+        roomCode: code,
+        displayName: profile.displayName,
+        playerId: profile.playerId,
+        avatarUrl: profile.avatarUrl,
+      });
+    } else {
+      try {
+        const snap = await getDocs(
+          query(collection(db, 'customRooms'), where('status', '==', 'waiting'), limit(50))
+        );
+        const rDoc = snap.docs.find((d) => (d.data() as CustomRoom).roomCode === code);
+        if (rDoc) {
+          const rData = rDoc.data() as CustomRoom;
+          const qSnap = await getDocs(query(collection(db, 'questions'), limit(200)));
+          const allQ = qSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Question, 'id'>) }));
+          const roomQuestions = allQ.filter((q) => rData.questionIds.includes(q.id));
+
+          setLiveRoom({
+            roomId: rDoc.id,
+            roomCode: rData.roomCode,
+            hostUid: rData.hostUid,
+            subjectId: rData.subjectId,
+            subjectName: rData.subjectName,
+            difficulty: rData.difficulty,
+            questionCount: rData.questionCount,
+            timePerQuestion: rData.timePerQuestion,
+            maxPlayers: rData.maxPlayers,
+            status: rData.status,
+            players: [
+              {
+                uid: profile.uid,
+                displayName: profile.displayName,
+                playerId: profile.playerId,
+                avatarUrl: profile.avatarUrl,
+                isReady: true,
+                score: 0,
+                correctCount: 0,
+                connected: true,
+                hasAnsweredCurrent: false,
+              },
+            ],
+            currentQuestion: roomQuestions[0]
+              ? {
+                  index: 0,
+                  total: roomQuestions.length,
+                  id: roomQuestions[0].id,
+                  questionText: roomQuestions[0].questionText,
+                  imageUrl: roomQuestions[0].imageUrl || '',
+                  options: roomQuestions[0].options,
+                  endsAt: Date.now() + rData.timePerQuestion * 1000,
+                  serverNow: Date.now(),
+                }
+              : null,
+          });
+          activeRoomCodeRef.current = rData.roomCode;
+        } else {
+          setErrorMsg('Room not found or already started.');
+        }
+      } catch {
+        setErrorMsg('Failed to join room.');
+      }
+    }
   };
 
   const handleLeaveRoom = async () => {
