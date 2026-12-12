@@ -95,14 +95,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     try {
-      const headers = await getAuthHeaders();
-      const res = await fetch('/api/auth/admin-status', { headers });
-      if (res.ok) {
-        const data = (await res.json()) as { isAdmin?: boolean };
-        setIsAdmin(Boolean(data.isAdmin));
-      } else {
-        setIsAdmin(false);
-      }
+      const email = (user.email || '').toLowerCase().trim();
+      const ADMIN_EMAIL = 'hiranyaudakara2@gmail.com';
+      setIsAdmin(user.emailVerified === true && email === ADMIN_EMAIL);
     } catch {
       setIsAdmin(false);
     }

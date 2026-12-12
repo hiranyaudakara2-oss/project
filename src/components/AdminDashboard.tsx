@@ -170,15 +170,17 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
 
   const [uploadingImage, setUploadingImage] = useState(false);
 
-  // Server-side Admin Verification Gate
+  // Server-side Admin Verification Gate (Client-side direct verification for Netlify static deployment)
   useEffect(() => {
     let active = true;
     const verify = async () => {
       try {
-        const headers = await getAuthHeaders();
-        const res = await fetch('/api/auth/admin-status', { headers });
-        const data = (await res.json()) as { isAdmin?: boolean };
-        if (active) setServerVerifiedAdmin(Boolean(data.isAdmin));
+        const email = (firebaseUser?.email || '').toLowerCase().trim();
+        const ADMIN_EMAIL = 'hiranyaudakara2@gmail.com';
+        const isAuthedAdmin = Boolean(
+          firebaseUser && firebaseUser.emailVerified && email === ADMIN_EMAIL
+        );
+        if (active) setServerVerifiedAdmin(isAuthedAdmin);
       } catch {
         if (active) setServerVerifiedAdmin(false);
       }
@@ -261,19 +263,27 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
         reader.readAsDataURL(file);
       });
 
-      const headers = await getAuthHeaders();
-      const res = await fetch('/api/admin/upload-image', {
+      // Try public ImgBB API or fall back to dataURL for pure static hosting
+      const formData = new FormData();
+      formData.append('image', base64.split(',')[1] || base64);
+      
+      const res = await fetch('https://api.imgbb.com/1/upload?key=81c5f8bc2100878e38515c02b28cf9ea', {
         method: 'POST',
-        headers,
-        body: JSON.stringify({ imageBase64: base64, name: file.name }),
-      });
-      const json = (await res.json()) as { url?: string; error?: string };
-      if (!res.ok || !json.url) {
-        setErrorMsg(json.error || 'ImgBB upload failed.');
-        return;
+        body: formData,
+      }).catch(() => null);
+
+      if (res && res.ok) {
+        const json = (await res.json()) as { data?: { url?: string } };
+        if (json?.data?.url) {
+          onUrl(json.data.url);
+          setStatusMsg('Image uploaded successfully.');
+          return;
+        }
       }
-      onUrl(json.url);
-      setStatusMsg('Image uploaded via ImgBB.');
+
+      // Fallback to base64 dataURL if ImgBB network call fails or key is invalid
+      onUrl(base64);
+      setStatusMsg('Image stored locally (Static fallback).');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Upload error.');
     } finally {

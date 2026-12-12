@@ -40,15 +40,8 @@ export function EventModeView({ profile, allQuestions, onBack }: EventModeViewPr
   const [playingEvent, setPlayingEvent] = useState<ArenaEvent | null>(null);
   const [eventQuestions, setEventQuestions] = useState<Question[]>([]);
 
-  // Sync server clock for accurate event start/end enforcement
+  // Sync clock for accurate event start/end enforcement
   useEffect(() => {
-    fetch('/api/health')
-      .then((r) => r.json())
-      .then((d: { serverTime?: number }) => {
-        if (d.serverTime) setServerOffsetMs(d.serverTime - Date.now());
-      })
-      .catch(() => {});
-
     const timer = window.setInterval(() => {
       setNowMs(Date.now() + serverOffsetMs);
     }, 1000);
