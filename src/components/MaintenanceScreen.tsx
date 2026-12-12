@@ -1,0 +1,61 @@
+import { ShieldAlert, Wrench } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
+import { BRAND_LOGO_URL } from '../lib/progression';
+
+interface MaintenanceScreenProps {
+  onOpenAdmin: () => void;
+}
+
+export function MaintenanceScreen({ onOpenAdmin }: MaintenanceScreenProps) {
+  const { appSettings, isAdmin, logout } = useAuth();
+
+  return (
+    <div className="min-h-screen bg-[#070B14] text-slate-100 flex items-center justify-center p-6">
+      <div className="w-full max-w-lg rounded-3xl bg-[#0D1323] border border-slate-800 p-8 text-center space-y-6 shadow-2xl">
+        <div className="mx-auto w-20 h-20 rounded-2xl overflow-hidden border border-blue-500/30 shadow-lg">
+          <img
+            src={BRAND_LOGO_URL}
+            alt="TECH QUIZ ARENA Logo"
+            referrerPolicy="no-referrer"
+            className="w-full h-full object-cover"
+          />
+        </div>
+
+        <div className="inline-flex items-center gap-2 text-amber-400 text-xs font-semibold tracking-wide uppercase">
+          <Wrench className="w-4 h-4" />
+          <span>Scheduled Maintenance</span>
+        </div>
+
+        <div className="space-y-2">
+          <h1 className="font-display text-2xl sm:text-3xl font-bold text-white">
+            TECH QUIZ ARENA
+          </h1>
+          <p className="text-sm text-slate-300 leading-relaxed">
+            {appSettings.maintenanceMessage ||
+              'The Arena is temporarily offline for upgrades. Please check back soon.'}
+          </p>
+        </div>
+
+        <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={onOpenAdmin}
+              className="inline-flex items-center gap-2 rounded-xl bg-blue-600 hover:bg-blue-500 px-5 py-2.5 text-sm font-semibold text-white transition-colors min-h-[44px]"
+            >
+              <ShieldAlert className="w-4 h-4" />
+              Open Admin Console
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={logout}
+            className="rounded-xl border border-slate-700 hover:border-slate-600 px-4 py-2.5 text-sm font-medium text-slate-300 hover:text-white transition-colors min-h-[44px]"
+          >
+            Sign Out
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

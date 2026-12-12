@@ -1,0 +1,457 @@
+{
+  "entities": {
+    "UserPublic": {
+      "title": "UserPublic",
+      "description": "Public gaming profile and progression metrics (zero PII).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "playerId": { "type": "string", "minLength": 5, "maxLength": 5, "pattern": "^[A-Z0-9]{5}$" },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "avatarUrl": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "xp": { "type": "number" },
+        "level": { "type": "number" },
+        "rankPoints": { "type": "number" },
+        "weeklyRankPoints": { "type": "number" },
+        "monthlyRankPoints": { "type": "number" },
+        "weeklyMatchesPlayed": { "type": "number" },
+        "weeklyResetKey": { "type": "string", "maxLength": 20 },
+        "monthlyResetKey": { "type": "string", "maxLength": 20 },
+        "gamesPlayed": { "type": "number" },
+        "gamesWon": { "type": "number" },
+        "correctAnswers": { "type": "number" },
+        "totalQuestionsAnswered": { "type": "number" },
+        "accuracy": { "type": "number" },
+        "customWins": { "type": "number" },
+        "eventWins": { "type": "number" },
+        "dailyStreak": { "type": "number" },
+        "lastDailyChallengeDate": { "type": "string", "maxLength": 20 },
+        "soundEnabled": { "type": "boolean" },
+        "musicEnabled": { "type": "boolean" },
+        "notificationsEnabled": { "type": "boolean" },
+        "isSuspended": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid", "playerId", "displayName", "avatarUrl", "xp", "level",
+        "rankPoints", "weeklyRankPoints", "monthlyRankPoints", "weeklyMatchesPlayed",
+        "weeklyResetKey", "monthlyResetKey", "gamesPlayed", "gamesWon",
+        "correctAnswers", "totalQuestionsAnswered", "accuracy", "customWins",
+        "eventWins", "dailyStreak", "lastDailyChallengeDate", "soundEnabled",
+        "musicEnabled", "notificationsEnabled", "isSuspended", "createdAt", "updatedAt"
+      ]
+    },
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Isolated PII profile fields accessible only to the owner and verified admins.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "schoolName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "birthday": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "fullName", "schoolName", "birthday", "createdAt", "updatedAt"]
+    },
+    "PlayerIdLock": {
+      "title": "PlayerIdLock",
+      "description": "Uniqueness registry for 5-character Player IDs.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "createdAt"]
+    },
+    "Subject": {
+      "title": "Subject",
+      "description": "Quiz subject managed by administrators.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "description": { "type": "string", "maxLength": 240 },
+        "icon": { "type": "string", "maxLength": 40 },
+        "isActive": { "type": "boolean" },
+        "questionCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "description", "icon", "isActive", "questionCount", "createdAt", "updatedAt"]
+    },
+    "Question": {
+      "title": "Question",
+      "description": "Multiple-choice quiz question with optional ImgBB image.",
+      "type": "object",
+      "properties": {
+        "subjectId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "subjectName": { "type": "string", "maxLength": 60 },
+        "difficulty": { "type": "string", "enum": ["easy", "medium", "hard"] },
+        "questionText": { "type": "string", "minLength": 5, "maxLength": 600 },
+        "imageUrl": { "type": "string", "maxLength": 500 },
+        "options": { "type": "array" },
+        "correctIndex": { "type": "number" },
+        "explanation": { "type": "string", "maxLength": 500 },
+        "timeLimitSec": { "type": "number" },
+        "xpValue": { "type": "number" },
+        "status": { "type": "string", "enum": ["published", "draft"] },
+        "eventId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "subjectId", "subjectName", "difficulty", "questionText", "imageUrl",
+        "options", "correctIndex", "explanation", "timeLimitSec", "xpValue",
+        "status", "eventId", "createdAt", "updatedAt"
+      ]
+    },
+    "NormalMatch": {
+      "title": "NormalMatch",
+      "description": "Completed solo quiz match record.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "subjectName": { "type": "string", "maxLength": 60 },
+        "difficulty": { "type": "string", "enum": ["easy", "medium", "hard"] },
+        "score": { "type": "number" },
+        "totalQuestions": { "type": "number" },
+        "accuracy": { "type": "number" },
+        "xpEarned": { "type": "number" },
+        "timeSpentSec": { "type": "number" },
+        "isDailyChallenge": { "type": "boolean" },
+        "serverVerified": { "type": "boolean" },
+        "verificationSignature": { "type": "string", "minLength": 32, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid", "subjectId", "subjectName", "difficulty", "score", "totalQuestions",
+        "accuracy", "xpEarned", "timeSpentSec", "isDailyChallenge",
+        "serverVerified", "verificationSignature", "createdAt"
+      ]
+    },
+    "RankedMatch": {
+      "title": "RankedMatch",
+      "description": "Competitive weekly ranked match record (Level 3+, max 3/week).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "playerName": { "type": "string", "maxLength": 40 },
+        "playerId": { "type": "string", "maxLength": 5 },
+        "weeklyResetKey": { "type": "string", "maxLength": 20 },
+        "score": { "type": "number" },
+        "totalQuestions": { "type": "number" },
+        "accuracy": { "type": "number" },
+        "rankPointsEarned": { "type": "number" },
+        "xpEarned": { "type": "number" },
+        "timeSpentSec": { "type": "number" },
+        "serverVerified": { "type": "boolean" },
+        "verificationSignature": { "type": "string", "minLength": 32, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid", "playerName", "playerId", "weeklyResetKey", "score", "totalQuestions",
+        "accuracy", "rankPointsEarned", "xpEarned", "timeSpentSec",
+        "serverVerified", "verificationSignature", "createdAt"
+      ]
+    },
+    "RankedSeason": {
+      "title": "RankedSeason",
+      "description": "Competitive ranked season metadata and rewards.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 80 },
+        "seasonKey": { "type": "string", "maxLength": 20 },
+        "rewardSummary": { "type": "string", "maxLength": 240 },
+        "isActive": { "type": "boolean" },
+        "startAt": { "type": "string", "format": "date-time" },
+        "endAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "seasonKey", "rewardSummary", "isActive", "startAt", "endAt"]
+    },
+    "CustomRoom": {
+      "title": "CustomRoom",
+      "description": "Real-time multiplayer custom room configuration.",
+      "type": "object",
+      "properties": {
+        "roomCode": { "type": "string", "minLength": 6, "maxLength": 6, "pattern": "^[A-Z0-9]{6}$" },
+        "hostUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "hostName": { "type": "string", "maxLength": 40 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "subjectName": { "type": "string", "maxLength": 60 },
+        "difficulty": { "type": "string", "enum": ["easy", "medium", "hard"] },
+        "questionCount": { "type": "number" },
+        "timePerQuestion": { "type": "number" },
+        "maxPlayers": { "type": "number" },
+        "playerCount": { "type": "number" },
+        "status": { "type": "string", "enum": ["waiting", "in_progress", "finished"] },
+        "questionIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "roomCode", "hostUid", "hostName", "subjectId", "subjectName",
+        "difficulty", "questionCount", "timePerQuestion", "maxPlayers",
+        "playerCount", "status", "questionIds", "createdAt", "updatedAt"
+      ]
+    },
+    "CustomRoomPlayer": {
+      "title": "CustomRoomPlayer",
+      "description": "Player state inside a multiplayer custom room.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 40 },
+        "playerId": { "type": "string", "maxLength": 5 },
+        "avatarUrl": { "type": "string", "maxLength": 500 },
+        "isReady": { "type": "boolean" },
+        "score": { "type": "number" },
+        "correctCount": { "type": "number" },
+        "connected": { "type": "boolean" },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid", "displayName", "playerId", "avatarUrl", "isReady",
+        "score", "correctCount", "connected", "joinedAt", "updatedAt"
+      ]
+    },
+    "CustomMatch": {
+      "title": "CustomMatch",
+      "description": "Finalized multiplayer custom room match summary.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string", "maxLength": 128 },
+        "roomCode": { "type": "string", "maxLength": 6 },
+        "hostUid": { "type": "string", "maxLength": 128 },
+        "participantUids": { "type": "array" },
+        "winnerUid": { "type": "string", "maxLength": 128 },
+        "winnerName": { "type": "string", "maxLength": 40 },
+        "subjectName": { "type": "string", "maxLength": 60 },
+        "results": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "roomId", "roomCode", "hostUid", "participantUids", "winnerUid",
+        "winnerName", "subjectName", "results", "createdAt"
+      ]
+    },
+    "ArenaEvent": {
+      "title": "ArenaEvent",
+      "description": "Administrator-scheduled special quiz tournament event.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 3, "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 600 },
+        "bannerUrl": { "type": "string", "maxLength": 500 },
+        "rulesText": { "type": "string", "maxLength": 400 },
+        "rewardText": { "type": "string", "maxLength": 200 },
+        "questionIds": { "type": "array" },
+        "timePerQuestion": { "type": "number" },
+        "isPublished": { "type": "boolean" },
+        "startAt": { "type": "string", "format": "date-time" },
+        "endAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "title", "description", "bannerUrl", "rulesText", "rewardText",
+        "questionIds", "timePerQuestion", "isPublished", "startAt", "endAt",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "EventParticipant": {
+      "title": "EventParticipant",
+      "description": "Player submission for an active Event Mode tournament.",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 40 },
+        "playerId": { "type": "string", "maxLength": 5 },
+        "avatarUrl": { "type": "string", "maxLength": 500 },
+        "score": { "type": "number" },
+        "totalQuestions": { "type": "number" },
+        "accuracy": { "type": "number" },
+        "timeSpentSec": { "type": "number" },
+        "xpEarned": { "type": "number" },
+        "serverVerified": { "type": "boolean" },
+        "verificationSignature": { "type": "string", "minLength": 32, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "eventId", "uid", "displayName", "playerId", "avatarUrl", "score",
+        "totalQuestions", "accuracy", "timeSpentSec", "xpEarned",
+        "serverVerified", "verificationSignature", "createdAt"
+      ]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "System or event announcement published by administrators.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "message": { "type": "string", "minLength": 2, "maxLength": 600 },
+        "imageUrl": { "type": "string", "maxLength": 500 },
+        "category": { "type": "string", "enum": ["announcement", "event", "update", "reward"] },
+        "targetAudience": { "type": "string", "enum": ["all", "ranked", "new_players"] },
+        "isPublished": { "type": "boolean" },
+        "publishAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "title", "message", "imageUrl", "category", "targetAudience",
+        "isPublished", "publishAt", "expiresAt", "createdAt"
+      ]
+    },
+    "ReadNotification": {
+      "title": "ReadNotification",
+      "description": "Per-user read receipt for notifications.",
+      "type": "object",
+      "properties": {
+        "readAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["readAt"]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Live synchronized player ranking snapshot.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "playerId": { "type": "string", "maxLength": 5 },
+        "displayName": { "type": "string", "maxLength": 40 },
+        "avatarUrl": { "type": "string", "maxLength": 500 },
+        "level": { "type": "number" },
+        "xp": { "type": "number" },
+        "rankPoints": { "type": "number" },
+        "weeklyRankPoints": { "type": "number" },
+        "monthlyRankPoints": { "type": "number" },
+        "accuracy": { "type": "number" },
+        "customWins": { "type": "number" },
+        "eventWins": { "type": "number" },
+        "gamesPlayed": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid", "playerId", "displayName", "avatarUrl", "level", "xp",
+        "rankPoints", "weeklyRankPoints", "monthlyRankPoints", "accuracy",
+        "customWins", "eventWins", "gamesPlayed", "updatedAt"
+      ]
+    },
+    "AppSettings": {
+      "title": "AppSettings",
+      "description": "Global platform configuration, maintenance state, and version info.",
+      "type": "object",
+      "properties": {
+        "maintenanceMode": { "type": "boolean" },
+        "maintenanceMessage": { "type": "string", "maxLength": 300 },
+        "currentVersion": { "type": "string", "maxLength": 30 },
+        "latestVersion": { "type": "string", "maxLength": 30 },
+        "releaseNotes": { "type": "string", "maxLength": 600 },
+        "updateAnnouncement": { "type": "string", "maxLength": 300 },
+        "dailyChallengeTitle": { "type": "string", "maxLength": 120 },
+        "dailyChallengeSubjectId": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 200 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "maintenanceMode", "maintenanceMessage", "currentVersion", "latestVersion",
+        "releaseNotes", "updateAnnouncement", "dailyChallengeTitle",
+        "dailyChallengeSubjectId", "updatedBy", "updatedAt"
+      ]
+    },
+    "AdminLog": {
+      "title": "AdminLog",
+      "description": "Immutable audit log of administrative actions.",
+      "type": "object",
+      "properties": {
+        "adminUid": { "type": "string", "maxLength": 128 },
+        "adminEmail": { "type": "string", "maxLength": 200 },
+        "action": { "type": "string", "maxLength": 80 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "details": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["adminUid", "adminEmail", "action", "targetId", "details", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPublic" },
+      "description": "Public gaming profile and stats for each player."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivate" },
+      "description": "Isolated PII document (info) per player."
+    },
+    "/users/{userId}/readNotifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/ReadNotification" },
+      "description": "Per-player read receipt for notifications."
+    },
+    "/playerIds/{playerId}": {
+      "schema": { "$ref": "#/entities/PlayerIdLock" },
+      "description": "Unique 5-character Player ID reservation index."
+    },
+    "/subjects/{subjectId}": {
+      "schema": { "$ref": "#/entities/Subject" },
+      "description": "Quiz subject categories."
+    },
+    "/questions/{questionId}": {
+      "schema": { "$ref": "#/entities/Question" },
+      "description": "Quiz question bank."
+    },
+    "/normalMatches/{matchId}": {
+      "schema": { "$ref": "#/entities/NormalMatch" },
+      "description": "Solo Normal Mode match history."
+    },
+    "/rankedMatches/{matchId}": {
+      "schema": { "$ref": "#/entities/RankedMatch" },
+      "description": "Weekly Ranked Mode competitive match history."
+    },
+    "/rankedSeasons/{seasonId}": {
+      "schema": { "$ref": "#/entities/RankedSeason" },
+      "description": "Competitive season records."
+    },
+    "/customRooms/{roomId}": {
+      "schema": { "$ref": "#/entities/CustomRoom" },
+      "description": "Multiplayer custom challenge rooms."
+    },
+    "/customRooms/{roomId}/players/{playerUid}": {
+      "schema": { "$ref": "#/entities/CustomRoomPlayer" },
+      "description": "Active players inside a custom room."
+    },
+    "/customMatches/{matchId}": {
+      "schema": { "$ref": "#/entities/CustomMatch" },
+      "description": "Completed multiplayer custom match results."
+    },
+    "/events/{eventId}": {
+      "schema": { "$ref": "#/entities/ArenaEvent" },
+      "description": "Administrator-created quiz events."
+    },
+    "/eventParticipants/{participantId}": {
+      "schema": { "$ref": "#/entities/EventParticipant" },
+      "description": "Event Mode tournament entries and scores."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "Global platform announcements and updates."
+    },
+    "/leaderboard/{entryId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Live synchronized leaderboard entries."
+    },
+    "/appSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/AppSettings" },
+      "description": "Global maintenance mode, version, and daily challenge settings."
+    },
+    "/adminLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminLog" },
+      "description": "Immutable administrative audit logs."
+    }
+  }
+}
