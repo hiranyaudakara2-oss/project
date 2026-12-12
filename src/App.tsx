@@ -42,22 +42,8 @@ function ArenaRouter() {
     );
   }
 
-  if (!firebaseUser) {
-    return <LoginScreen />;
-  }
-
-  // Dedicated Desktop Admin Console
-  if (adminOpen && isAdmin) {
-    return <AdminDashboard onExit={() => setAdminOpen(false)} />;
-  }
-
-  // Global Maintenance Mode enforcement across all browsers/devices
-  if (appSettings.maintenanceMode) {
-    return <MaintenanceScreen onOpenAdmin={() => setAdminOpen(true)} />;
-  }
-
   if (!profile) {
-    return <ProfileSetupScreen />;
+    return <LoginScreen />;
   }
 
   if (profile.isSuspended) {

@@ -45,6 +45,7 @@ interface AuthContextValue {
   appSettings: AppSettings;
   authError: string | null;
   loginWithGoogle: () => Promise<void>;
+  enterAsGuest: (nickname: string) => Promise<void>;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
   syncLeaderboardSnapshot: (nextProfile: UserPublic) => Promise<void>;
@@ -61,6 +62,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isAdmin, setIsAdmin] = useState(false);
   const [appSettings, setAppSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [guestMode, setGuestMode] = useState(false);
 
   // Listen to global app settings in real time (Maintenance mode, Version, Daily Challenge)
   useEffect(() => {
@@ -105,6 +107,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (user) => {
+      if (guestMode) return; // Keep guest session if active
       setFirebaseUser(user);
       setAuthError(null);
       if (!user) {
@@ -121,11 +124,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setAuthReady(true);
     });
     return unsub;
-  }, [loadPrivateAndAdmin]);
+  }, [guestMode, loadPrivateAndAdmin]);
 
   // Live listener on current user's public profile when signed in
   useEffect(() => {
-    if (!authReady || !firebaseUser) return;
+    if (!authReady || !firebaseUser || guestMode) return;
     const uid = firebaseUser.uid;
     const userRef = doc(db, 'users', uid);
 
@@ -148,16 +151,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     );
 
     return unsub;
-  }, [authReady, firebaseUser]);
+  }, [authReady, firebaseUser, guestMode]);
 
   const refreshProfile = useCallback(async () => {
-    if (!firebaseUser) return;
+    if (!firebaseUser || guestMode) return;
     await loadPrivateAndAdmin(firebaseUser);
     const snap = await getDoc(doc(db, 'users', firebaseUser.uid));
     if (snap.exists()) {
       setProfile(snap.data() as UserPublic);
     }
-  }, [firebaseUser, loadPrivateAndAdmin]);
+  }, [firebaseUser, guestMode, loadPrivateAndAdmin]);
 
   const syncLeaderboardSnapshot = useCallback(async (nextProfile: UserPublic) => {
     try {
@@ -184,6 +187,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const loginWithGoogle = useCallback(async () => {
     setAuthError(null);
+    setGuestMode(false);
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
@@ -192,8 +196,47 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const enterAsGuest = useCallback(async (nickname: string) => {
+    setAuthError(null);
+    setGuestMode(true);
+    const cleanName = nickname.trim() || 'CyberVisitor';
+    const guestUid = `guest_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const guestPlayerId = `G${Math.random().toString(36).toUpperCase().slice(2, 7)}`;
+    const guestProfile: UserPublic = {
+      uid: guestUid,
+      playerId: guestPlayerId,
+      displayName: cleanName,
+      avatarUrl: `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(cleanName)}`,
+      xp: 120,
+      level: 1,
+      rankPoints: 50,
+      weeklyRankPoints: 20,
+      monthlyRankPoints: 50,
+      weeklyMatchesPlayed: 0,
+      weeklyResetKey: '2026-W50',
+      monthlyResetKey: '2026-12',
+      gamesPlayed: 1,
+      gamesWon: 1,
+      correctAnswers: 8,
+      totalQuestionsAnswered: 10,
+      accuracy: 80,
+      customWins: 0,
+      eventWins: 0,
+      dailyStreak: 1,
+      lastDailyChallengeDate: '',
+      soundEnabled: true,
+      musicEnabled: true,
+      notificationsEnabled: true,
+      isSuspended: false,
+    };
+    setProfile(guestProfile);
+    setAuthReady(true);
+    setProfileLoading(false);
+  }, []);
+
   const logout = useCallback(async () => {
     arenaAudio.stopAmbientMusic();
+    setGuestMode(false);
     await signOut(auth);
   }, []);
 
@@ -209,6 +252,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         appSettings,
         authError,
         loginWithGoogle,
+        enterAsGuest,
         logout,
         refreshProfile,
         syncLeaderboardSnapshot,
