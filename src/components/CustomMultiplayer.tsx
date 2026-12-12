@@ -221,19 +221,33 @@ export function CustomMultiplayer({
 
   // Manage WebSocket connection + auto-reconnect
   useEffect(() => {
+    // In production static hosting (e.g. Netlify), skip WebSocket connection attempts to /ws entirely
+    if (import.meta.env.PROD) {
+      return;
+    }
+
     let closedByUnmount = false;
     let reconnectTimer: number | null = null;
+    let reconnectAttempts = 0;
 
     const connectWs = async () => {
       const user = auth.currentUser;
-      if (!user || closedByUnmount) return;
+      if (!user || closedByUnmount || reconnectAttempts > 3) return;
       const token = await user.getIdToken();
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
       wsRef.current = ws;
 
       ws.onopen = () => {
+        reconnectAttempts = 0;
         ws.send(JSON.stringify({ type: 'auth', token }));
+      };
+
+      ws.onerror = () => {
+        reconnectAttempts++;
+        try {
+          ws.close();
+        } catch {}
       };
 
       ws.onmessage = (event) => {
@@ -315,10 +329,10 @@ export function CustomMultiplayer({
 
       ws.onclose = () => {
         setWsConnected(false);
-        if (!closedByUnmount) {
+        if (!closedByUnmount && reconnectAttempts <= 3) {
           reconnectTimer = window.setTimeout(() => {
             void connectWs();
-          }, 1500);
+          }, 3000);
         }
       };
     };
@@ -329,7 +343,9 @@ export function CustomMultiplayer({
       closedByUnmount = true;
       if (reconnectTimer) window.clearTimeout(reconnectTimer);
       if (wsRef.current) {
-        wsRef.current.close();
+        try {
+          wsRef.current.close();
+        } catch {}
         wsRef.current = null;
       }
     };
