@@ -1,4 +1,5 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { FirebaseError } from 'firebase/app';
 import {
   onAuthStateChanged,
   signInAnonymously,
@@ -71,6 +72,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [appSettings, setAppSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
   const [authError, setAuthError] = useState<string | null>(null);
   const [guestMode, setGuestMode] = useState(false);
+  const googleSignInInFlightRef = useRef(false);
 
   // Real-time listener for global app settings (Maintenance mode, Version, Daily Challenge)
   useEffect(() => {
@@ -238,28 +240,56 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const formatAuthErrorMessage = (err: unknown): string => {
+    if (err instanceof FirebaseError || (typeof err === 'object' && err !== null && 'code' in err)) {
+      const code = String((err as { code?: unknown }).code || '');
+      switch (code) {
+        case 'auth/popup-closed-by-user':
+        case 'auth/cancelled-popup-request':
+          return 'Google sign-in popup was closed before completing. Click Continue with Google to try again, or play as a Guest.';
+        case 'auth/popup-blocked':
+          return 'Your browser blocked the sign-in popup. Allow popups for this site and try again.';
+        case 'auth/unauthorized-domain':
+          return 'This domain is not authorized for Google Sign-In in Firebase Authentication.';
+        case 'auth/network-request-failed':
+          return 'Network error during authentication. Check your connection and try again.';
+        case 'auth/invalid-credential':
+        case 'auth/wrong-password':
+        case 'auth/user-not-found':
+          return 'Invalid email or password.';
+        case 'auth/too-many-requests':
+          return 'Too many sign-in attempts. Please wait a moment and try again.';
+        default:
+          break;
+      }
+    }
+    return err instanceof Error ? err.message : 'Authentication failed.';
+  };
+
   const loginWithGoogle = useCallback(async () => {
+    if (googleSignInInFlightRef.current) return;
+    googleSignInInFlightRef.current = true;
     setAuthError(null);
-    setGuestMode(false);
     try {
       await signInWithPopup(auth, googleProvider);
+      setGuestMode(false);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Google Sign-In failed.';
-      setAuthError(msg);
-      throw err;
+      setAuthError(formatAuthErrorMessage(err));
+    } finally {
+      googleSignInInFlightRef.current = false;
     }
   }, []);
 
   const loginWithEmail = useCallback(async (email: string, password: string) => {
     setAuthError(null);
-    setGuestMode(false);
     try {
       const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+      setGuestMode(false);
       await verifyAdminInCloud(cred.user);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Email/Password sign-in failed.';
+      const msg = formatAuthErrorMessage(err);
       setAuthError(msg);
-      throw err;
+      throw new Error(msg);
     }
   }, [verifyAdminInCloud]);
 

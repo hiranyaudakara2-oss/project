@@ -201,6 +201,38 @@
         "playerCount", "status", "questionIds", "createdAt", "updatedAt"
       ]
     },
+    "Room": {
+      "title": "Room",
+      "description": "Direct-lookup multiplayer room keyed by 6-character uppercase roomCode with embedded players map and question deck.",
+      "type": "object",
+      "properties": {
+        "roomCode": { "type": "string", "minLength": 6, "maxLength": 6, "pattern": "^[A-Z0-9]{6}$" },
+        "hostUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "hostName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "subjectName": { "type": "string", "maxLength": 60 },
+        "difficulty": { "type": "string", "enum": ["easy", "medium", "hard"] },
+        "questionCount": { "type": "number" },
+        "timePerQuestion": { "type": "number" },
+        "maxPlayers": { "type": "number" },
+        "playerCount": { "type": "number" },
+        "status": { "type": "string", "enum": ["waiting", "playing", "finished"] },
+        "players": { "type": "object" },
+        "playerUids": { "type": "array" },
+        "questions": { "type": "array" },
+        "currentQuestionIndex": { "type": "number" },
+        "questionStartedAt": { "type": "number" },
+        "revealAnswer": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "roomCode", "hostUid", "hostName", "subjectId", "subjectName",
+        "difficulty", "questionCount", "timePerQuestion", "maxPlayers",
+        "playerCount", "status", "players", "playerUids", "questions",
+        "createdAt", "updatedAt"
+      ]
+    },
     "CustomRoomPlayer": {
       "title": "CustomRoomPlayer",
       "description": "Player state inside a multiplayer custom room.",
@@ -435,13 +467,17 @@
       "schema": { "$ref": "#/entities/RankedSeason" },
       "description": "Competitive season records."
     },
+    "/rooms/{roomCode}": {
+      "schema": { "$ref": "#/entities/Room" },
+      "description": "Direct-lookup multiplayer custom challenge rooms keyed by 6-character uppercase roomCode."
+    },
     "/customRooms/{roomId}": {
       "schema": { "$ref": "#/entities/CustomRoom" },
-      "description": "Multiplayer custom challenge rooms."
+      "description": "Legacy multiplayer custom challenge rooms."
     },
     "/customRooms/{roomId}/players/{playerUid}": {
       "schema": { "$ref": "#/entities/CustomRoomPlayer" },
-      "description": "Active players inside a custom room."
+      "description": "Legacy active players inside a custom room."
     },
     "/customMatches/{matchId}": {
       "schema": { "$ref": "#/entities/CustomMatch" },

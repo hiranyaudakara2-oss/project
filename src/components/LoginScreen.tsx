@@ -14,6 +14,8 @@ export function LoginScreen() {
     setSigningIn(true);
     try {
       await loginWithGoogle();
+    } catch {
+      // Handled via AuthContext authError state
     } finally {
       setSigningIn(false);
     }

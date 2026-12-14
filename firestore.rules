@@ -235,6 +235,40 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidRoom(data) {
+      return data.keys().hasAll([
+          'roomCode', 'hostUid', 'hostName', 'subjectId', 'subjectName',
+          'difficulty', 'questionCount', 'timePerQuestion', 'maxPlayers',
+          'playerCount', 'status', 'players', 'playerUids', 'questions',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'roomCode', 'hostUid', 'hostName', 'subjectId', 'subjectName',
+          'difficulty', 'questionCount', 'timePerQuestion', 'maxPlayers',
+          'playerCount', 'status', 'players', 'playerUids', 'questions',
+          'currentQuestionIndex', 'questionStartedAt', 'revealAnswer',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidRoomCode(data.roomCode) &&
+        isValidId(data.hostUid) &&
+        data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 40 &&
+        data.subjectId is string && data.subjectId.size() <= 128 &&
+        data.subjectName is string && data.subjectName.size() <= 60 &&
+        data.difficulty in ['easy', 'medium', 'hard'] &&
+        data.questionCount is number && data.questionCount >= 3 && data.questionCount <= 20 &&
+        data.timePerQuestion is number && data.timePerQuestion >= 5 && data.timePerQuestion <= 60 &&
+        data.maxPlayers is number && data.maxPlayers >= 2 && data.maxPlayers <= 12 &&
+        data.playerCount is number && data.playerCount >= 0 && data.playerCount <= 12 &&
+        data.status in ['waiting', 'playing', 'finished'] &&
+        data.players is map && data.players.size() >= 0 && data.players.size() <= 12 &&
+        data.playerUids is list && data.playerUids.size() >= 0 && data.playerUids.size() <= 12 &&
+        (data.playerUids.size() == 0 || data.playerUids[0] is string) &&
+        data.questions is list && data.questions.size() <= 20 &&
+        (data.questions.size() == 0 || data.questions[0] is map) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidRoomPlayer(data) {
       return data.keys().hasAll([
           'uid', 'displayName', 'playerId', 'avatarUrl', 'isReady',
@@ -619,7 +653,102 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(seasonId);
     }
 
-    // 8. Custom Multiplayer Rooms & Players
+    // 8A. Direct-Lookup Custom Multiplayer Rooms (Keyed by 6-char uppercase roomCode)
+    match /rooms/{roomCode} {
+      allow get: if isValidRoomCode(roomCode);
+      allow list: if resource.data.status in ['waiting', 'playing', 'finished'];
+      allow create: if isVerified() && isValidRoomCode(roomCode) && isNotSuspended() &&
+        isValidRoom(incoming()) &&
+        incoming().roomCode == roomCode &&
+        incoming().hostUid == request.auth.uid &&
+        incoming().status == 'waiting' &&
+        incoming().playerCount == 1 &&
+        incoming().playerUids.size() == 1 &&
+        request.auth.uid in incoming().playerUids &&
+        incoming().players.size() == 1 &&
+        request.auth.uid in incoming().players &&
+        incoming().players[request.auth.uid] is map &&
+        incoming().players[request.auth.uid].uid == request.auth.uid &&
+        incoming().players[request.auth.uid].score == 0 &&
+        incoming().players[request.auth.uid].correctCount == 0 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidRoomCode(roomCode) && isNotSuspended() &&
+        isValidRoom(incoming()) &&
+        incoming().roomCode == existing().roomCode &&
+        incoming().hostUid == existing().hostUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            // Join waiting room (atomic players[uid] map + arrayUnion(uid))
+            existing().status == 'waiting' &&
+            incoming().status == 'waiting' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['players', 'playerUids', 'playerCount', 'updatedAt']) &&
+            incoming().playerUids.size() <= existing().maxPlayers &&
+            incoming().players.size() <= existing().maxPlayers &&
+            request.auth.uid in incoming().playerUids &&
+            request.auth.uid in incoming().players &&
+            incoming().players[request.auth.uid] is map &&
+            incoming().players[request.auth.uid].uid == request.auth.uid &&
+            incoming().players[request.auth.uid].score == 0 &&
+            incoming().players[request.auth.uid].correctCount == 0 &&
+            incoming().players[request.auth.uid].isReady is bool &&
+            incoming().players[request.auth.uid].connected == true &&
+            incoming().playerUids.hasAll(existing().playerUids) &&
+            incoming().players.keys().hasAll(existing().players.keys())
+          ) ||
+          (
+            // Non-host player leaves a waiting room
+            existing().status == 'waiting' &&
+            incoming().status == 'waiting' &&
+            request.auth.uid != existing().hostUid &&
+            request.auth.uid in existing().playerUids &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['players', 'playerUids', 'playerCount', 'updatedAt']) &&
+            !(request.auth.uid in incoming().playerUids) &&
+            !(request.auth.uid in incoming().players) &&
+            existing().playerUids.hasAll(incoming().playerUids) &&
+            existing().players.keys().hasAll(incoming().players.keys())
+          ) ||
+          (
+            // Joined player updates only their own entry (ready state, answer score, or disconnect)
+            existing().status != 'finished' &&
+            incoming().status == existing().status &&
+            request.auth.uid in existing().playerUids &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['players', 'updatedAt']) &&
+            incoming().players.keys().hasAll(existing().players.keys()) &&
+            existing().players.keys().hasAll(incoming().players.keys()) &&
+            incoming().players.diff(existing().players).affectedKeys().hasOnly([request.auth.uid]) &&
+            incoming().players[request.auth.uid] is map &&
+            incoming().players[request.auth.uid].uid == request.auth.uid &&
+            incoming().players[request.auth.uid].score is number &&
+            incoming().players[request.auth.uid].score >= existing().players[request.auth.uid].score &&
+            incoming().players[request.auth.uid].score <= existing().players[request.auth.uid].score + 500 &&
+            incoming().players[request.auth.uid].correctCount is number &&
+            incoming().players[request.auth.uid].correctCount >= existing().players[request.auth.uid].correctCount &&
+            incoming().players[request.auth.uid].correctCount <= existing().players[request.auth.uid].correctCount + 1 &&
+            incoming().players[request.auth.uid].isReady is bool &&
+            incoming().players[request.auth.uid].connected is bool
+          ) ||
+          (
+            // Host starts match (waiting -> playing with questions), advances questions, or finishes match
+            existing().hostUid == request.auth.uid &&
+            existing().status != 'finished' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'questions', 'questionCount', 'currentQuestionIndex',
+              'questionStartedAt', 'revealAnswer', 'updatedAt'
+            ]) && (
+              incoming().status == existing().status ||
+              (existing().status == 'waiting' && incoming().status == 'playing' && incoming().questions.size() >= 3) ||
+              (existing().status == 'playing' && incoming().status == 'finished')
+            )
+          )
+        );
+      allow delete: if isSignedIn() && isValidRoomCode(roomCode) &&
+        (existing().hostUid == request.auth.uid || isAdmin());
+    }
+
+    // 8B. Legacy Custom Multiplayer Rooms & Players
     match /customRooms/{roomId} {
       allow get: if isValidId(roomId);
       allow list: if resource.data.status in ['waiting', 'in_progress', 'finished'];

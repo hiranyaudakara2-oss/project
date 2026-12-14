@@ -238,7 +238,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
     );
 
     const unsubRooms = onSnapshot(
-      query(collection(db, 'customRooms'), limit(40)),
+      query(collection(db, 'rooms'), limit(40)),
       (snap) => {
         setLiveRooms(
           snap.docs
@@ -1646,31 +1646,38 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                 <p className="text-xs text-slate-400">No active or recent Custom Rooms found.</p>
               ) : (
                 <div className="space-y-2 max-h-96 overflow-y-auto">
-                  {liveRooms.map((r) => (
-                    <div
-                      key={r.id}
-                      className="flex items-center justify-between rounded-xl bg-[#070B14] border border-slate-800 px-4 py-3 text-xs"
-                    >
-                      <div>
-                        <div className="font-semibold text-white">
-                          Room <span className="font-mono-num text-cyan-300">{r.roomCode}</span> · Host: {r.hostName}
-                        </div>
-                        <div className="text-slate-400">
-                          {r.subjectName} · {r.playerCount}/{r.maxPlayers} players · Status: <span className="uppercase text-amber-300">{r.status}</span>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await deleteDoc(doc(db, 'customRooms', r.id));
-                          await writeAuditLog('CLOSE_CUSTOM_ROOM', r.id, `Closed room ${r.roomCode}`);
-                        }}
-                        className="rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 px-3 py-1.5 font-semibold cursor-pointer"
+                  {liveRooms.map((r) => {
+                    const activeCount = Math.max(
+                      r.playerUids?.length || 0,
+                      Object.keys(r.players || {}).length,
+                      r.playerCount || 0
+                    );
+                    return (
+                      <div
+                        key={r.id}
+                        className="flex items-center justify-between rounded-xl bg-[#070B14] border border-slate-800 px-4 py-3 text-xs"
                       >
-                        Force Close
-                      </button>
-                    </div>
-                  ))}
+                        <div>
+                          <div className="font-semibold text-white">
+                            Room <span className="font-mono-num text-cyan-300">{r.roomCode}</span> · Host: {r.hostName}
+                          </div>
+                          <div className="text-slate-400">
+                            {r.subjectName} · {activeCount}/{r.maxPlayers} players · Status: <span className="uppercase text-amber-300">{r.status}</span>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await deleteDoc(doc(db, 'rooms', r.id));
+                            await writeAuditLog('CLOSE_CUSTOM_ROOM', r.id, `Closed room ${r.roomCode}`);
+                          }}
+                          className="rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 px-3 py-1.5 font-semibold cursor-pointer"
+                        >
+                          Force Close
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>

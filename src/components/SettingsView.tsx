@@ -33,6 +33,7 @@ export function SettingsView({
     privateProfile,
     appSettings,
     isGuestSession,
+    authError,
     loginWithGoogle,
     updateLocalProfile,
     logout,
@@ -405,6 +406,12 @@ export function SettingsView({
               >
                 Link Google Account to Save Permanently
               </button>
+            )}
+
+            {authError && (
+              <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3.5 py-2.5 text-xs text-rose-300">
+                {authError}
+              </div>
             )}
 
             {appSettings.releaseNotes && (

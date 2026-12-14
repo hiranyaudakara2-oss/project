@@ -124,6 +124,33 @@ export interface AdminUserRecord {
   createdAt?: Timestamp;
 }
 
+export interface RoomQuestion {
+  id: string;
+  subjectName: string;
+  difficulty: Difficulty;
+  questionText: string;
+  imageUrl: string;
+  options: [string, string, string, string];
+  correctIndex: number;
+  explanation: string;
+  timeLimitSec: number;
+  xpValue: number;
+}
+
+export interface RoomPlayer {
+  uid: string;
+  displayName: string;
+  playerId: string;
+  avatarUrl: string;
+  isReady: boolean;
+  score: number;
+  correctCount: number;
+  connected: boolean;
+  lastAnsweredIndex: number;
+  lastSelectedIndex: number;
+  joinedAt?: number;
+}
+
 export interface CustomRoom {
   id: string;
   roomCode: string;
@@ -136,8 +163,10 @@ export interface CustomRoom {
   timePerQuestion: number;
   maxPlayers: number;
   playerCount: number;
-  status: 'waiting' | 'in_progress' | 'finished';
-  questionIds: string[];
+  status: 'waiting' | 'playing' | 'finished';
+  players: Record<string, RoomPlayer>;
+  playerUids: string[];
+  questions: RoomQuestion[];
   currentQuestionIndex?: number;
   questionStartedAt?: number;
   revealAnswer?: boolean;

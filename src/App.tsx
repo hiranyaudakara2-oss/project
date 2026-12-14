@@ -85,9 +85,9 @@ function ArenaRouter() {
   // Immediate mobile/tablet block if navigating directly to /admin
   if ((adminOpen || isAdminPath()) && !isDesktop) {
     return (
-      <div className="min-h-screen bg-[#070B14] text-slate-100 flex items-center justify-center p-6">
-        <div className="w-full max-w-md rounded-2xl bg-[#0B1221]/90 backdrop-blur-xl border border-cyan-500/30 p-7 text-center space-y-4 shadow-2xl">
-          <div className="mx-auto w-12 h-12 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400">
+      <div className="min-h-screen arena-backdrop text-slate-100 flex items-center justify-center p-6">
+        <div className="w-full max-w-md glass-panel-accent rounded-3xl p-7 text-center space-y-4">
+          <div className="mx-auto w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-400/35 flex items-center justify-center text-amber-400">
             <Monitor className="w-6 h-6" />
           </div>
           <h1 className="font-display text-lg font-bold text-white tracking-wide">
@@ -99,7 +99,7 @@ function ArenaRouter() {
           <button
             type="button"
             onClick={closeAdmin}
-            className="w-full min-h-[44px] rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 hover:from-blue-500 hover:to-cyan-400 text-sm font-semibold text-white cursor-pointer"
+            className="w-full min-h-[46px] rounded-xl btn-arena-primary text-sm font-semibold text-white cursor-pointer"
           >
             Return to Game Home
           </button>
@@ -114,7 +114,7 @@ function ArenaRouter() {
 
   if (!authReady || profileLoading) {
     return (
-      <div className="min-h-screen bg-[#070B14] flex items-center justify-center">
+      <div className="min-h-screen arena-backdrop flex items-center justify-center">
         <div className="w-8 h-8 rounded-full border-2 border-cyan-400 border-t-transparent animate-spin" />
       </div>
     );

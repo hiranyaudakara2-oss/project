@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FirebaseError } from 'firebase/app';
+import { signInAnonymously } from 'firebase/auth';
 import {
+  AlertTriangle,
   CheckCircle2,
   Clock,
   Copy,
@@ -11,16 +14,21 @@ import {
   Share2,
   Users,
   Wifi,
+  X,
   XCircle,
 } from 'lucide-react';
 import {
+  arrayRemove,
+  arrayUnion,
   collection,
   deleteDoc,
+  deleteField,
   doc,
-  getDocs,
+  getDoc,
   limit,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -31,19 +39,26 @@ import { useAuth } from '../context/AuthContext';
 import { auth, db } from '../lib/firebase';
 import { arenaAudio } from '../lib/audio';
 import { computeLevelState, generateRoomCode } from '../lib/progression';
-import type { CustomRoom, Difficulty, Question, Subject, UserPublic } from '../types/arena';
+import type {
+  CustomRoom,
+  Difficulty,
+  Question,
+  RoomPlayer,
+  RoomQuestion,
+  Subject,
+  UserPublic,
+} from '../types/arena';
 
-interface RoomPlayerDoc {
-  uid: string;
-  displayName: string;
-  playerId: string;
-  avatarUrl: string;
-  isReady: boolean;
-  score: number;
-  correctCount: number;
-  connected: boolean;
-  lastAnsweredIndex?: number;
-  lastSelectedIndex?: number;
+class RoomActionError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RoomActionError';
+  }
+}
+
+interface ToastState {
+  type: 'error' | 'success' | 'info';
+  message: string;
 }
 
 interface CustomMultiplayerProps {
@@ -55,6 +70,50 @@ interface CustomMultiplayerProps {
   onBack: () => void;
 }
 
+const ROOM_CODE_PATTERN = /^[A-Z0-9]{6}$/;
+
+function toRoomQuestions(pool: Question[]): RoomQuestion[] {
+  return pool.map((q) => ({
+    id: q.id,
+    subjectName: q.subjectName,
+    difficulty: q.difficulty,
+    questionText: q.questionText,
+    imageUrl: q.imageUrl || '',
+    options: q.options,
+    correctIndex: q.correctIndex,
+    explanation: q.explanation || '',
+    timeLimitSec: q.timeLimitSec,
+    xpValue: q.xpValue,
+  }));
+}
+
+function formatRoomFirebaseError(err: unknown, fallback: string): string {
+  if (err instanceof RoomActionError) {
+    return err.message;
+  }
+  if (err instanceof FirebaseError || (typeof err === 'object' && err !== null && 'code' in err)) {
+    const code = String((err as { code?: unknown }).code || '');
+    const msg = err instanceof Error ? err.message : String(err);
+    switch (code) {
+      case 'permission-denied':
+        return `Permission error (${code}): Unable to access or update room. Ensure you are signed in and Firestore rules are deployed.`;
+      case 'unavailable':
+      case 'network-request-failed':
+        return `Network error (${code}): Could not reach Firebase servers. Check your connection and try again.`;
+      case 'not-found':
+        return 'Room not found. The host may have closed the lobby.';
+      case 'failed-precondition':
+        return `Room state changed during update (${code}). Please try again.`;
+      case 'auth/operation-not-allowed':
+      case 'auth/admin-restricted-operation':
+        return 'Guest anonymous authentication is disabled in Firebase Console. Sign in with Google to play Custom Rooms.';
+      default:
+        return `${fallback} (${code}: ${msg})`;
+    }
+  }
+  return err instanceof Error ? err.message : fallback;
+}
+
 export function CustomMultiplayer({
   profile,
   subjects,
@@ -63,7 +122,7 @@ export function CustomMultiplayer({
   onConsumeInitialJoinCode,
   onBack,
 }: CustomMultiplayerProps) {
-  const { loginWithGoogle, updateLocalProfile } = useAuth();
+  const { authReady, firebaseUser, loginWithGoogle, updateLocalProfile, authError } = useAuth();
   const [openRooms, setOpenRooms] = useState<CustomRoom[]>([]);
   const [joinCode, setJoinCode] = useState(initialJoinCode || '');
   const [selectedSubjectId, setSelectedSubjectId] = useState(subjects[0]?.id || 'all');
@@ -72,24 +131,80 @@ export function CustomMultiplayer({
   const [timePerQuestion, setTimePerQuestion] = useState(15);
   const [maxPlayers, setMaxPlayers] = useState(2);
 
-  const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
+  const [activeRoomCode, setActiveRoomCode] = useState<string | null>(null);
   const [activeRoom, setActiveRoom] = useState<CustomRoom | null>(null);
-  const [players, setPlayers] = useState<RoomPlayerDoc[]>([]);
-  const [roomQuestions, setRoomQuestions] = useState<Question[]>([]);
   const [secondsLeft, setSecondsLeft] = useState(0);
   const [selectedOption, setSelectedOption] = useState<number | null>(null);
   const [busyAction, setBusyAction] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastState | null>(null);
   const [copiedLabel, setCopiedLabel] = useState<'code' | 'link' | 'msg' | null>(null);
 
   const persistedFinishRef = useRef(false);
   const autoJoinedRef = useRef(false);
   const advancingRef = useRef(false);
+  const toastTimerRef = useRef<number | null>(null);
 
-  // Listen to open waiting rooms in Firestore for quick join
+  const myUid = firebaseUser?.uid || auth.currentUser?.uid || profile.uid;
+
+  const showToast = useCallback((type: ToastState['type'], message: string) => {
+    setToast({ type, message });
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+    }, 5000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Ensure Firebase Auth user is loaded (or signed in anonymously) before Firestore room mutations
+  const ensureRoomAuthUid = useCallback(async (): Promise<string | null> => {
+    if (!authReady) {
+      const msg = 'Connecting to Firebase Auth... Please wait a moment and try again.';
+      setErrorMsg(msg);
+      showToast('info', msg);
+      return null;
+    }
+
+    if (auth.currentUser) {
+      const uid = auth.currentUser.uid;
+      if (profile.uid !== uid) {
+        updateLocalProfile({ ...profile, uid });
+      }
+      return uid;
+    }
+
+    try {
+      const cred = await signInAnonymously(auth);
+      const uid = cred.user.uid;
+      if (profile.uid !== uid) {
+        updateLocalProfile({ ...profile, uid });
+      }
+      return uid;
+    } catch (err) {
+      console.error('[CustomMultiplayer] Auth initialization failed before room action:', err);
+      const msg = formatRoomFirebaseError(
+        err,
+        'Please connect a Google account to host or join live multiplayer rooms.'
+      );
+      setErrorMsg(msg);
+      showToast('error', msg);
+      return null;
+    }
+  }, [authReady, profile, showToast, updateLocalProfile]);
+
+  // Listen to open waiting rooms in Firestore `rooms` collection for quick join
   useEffect(() => {
     const q = query(
-      collection(db, 'customRooms'),
+      collection(db, 'rooms'),
       where('status', '==', 'waiting'),
       limit(15)
     );
@@ -100,98 +215,84 @@ export function CustomMultiplayer({
           snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CustomRoom, 'id'>) }))
         );
       },
-      () => {}
+      (err) => {
+        console.error('[CustomMultiplayer] Open rooms listener error:', err);
+      }
     );
     return unsub;
   }, []);
 
-  // Real-time listener on active room & its players subcollection
+  // Single real-time onSnapshot listener on active `rooms/{roomCode}` document
   useEffect(() => {
-    if (!activeRoomId) {
+    if (!activeRoomCode) {
       setActiveRoom(null);
-      setPlayers([]);
       return;
     }
 
-    const roomRef = doc(db, 'customRooms', activeRoomId);
+    const roomRef = doc(db, 'rooms', activeRoomCode);
     const unsubRoom = onSnapshot(
       roomRef,
       (snap) => {
         if (!snap.exists()) {
           setActiveRoom(null);
-          setActiveRoomId(null);
-          setErrorMsg('Room was closed by the host.');
+          setActiveRoomCode(null);
+          const closedMsg = 'Room was closed by the host.';
+          setErrorMsg(closedMsg);
+          showToast('info', closedMsg);
           return;
         }
         const data = { id: snap.id, ...(snap.data() as Omit<CustomRoom, 'id'>) };
         setActiveRoom(data);
       },
       (err) => {
-        setErrorMsg(err.message || 'Failed to sync room state.');
+        console.error(`[CustomMultiplayer] Active room listener error (rooms/${activeRoomCode}):`, err);
+        const msg = formatRoomFirebaseError(err, 'Failed to sync room state.');
+        setErrorMsg(msg);
+        showToast('error', msg);
       }
-    );
-
-    const playersRef = collection(db, 'customRooms', activeRoomId, 'players');
-    const unsubPlayers = onSnapshot(
-      playersRef,
-      (snap) => {
-        setPlayers(snap.docs.map((d) => d.data() as RoomPlayerDoc));
-      },
-      () => {}
     );
 
     return () => {
       unsubRoom();
-      unsubPlayers();
     };
-  }, [activeRoomId]);
+  }, [activeRoomCode, showToast]);
 
-  // Resolve ordered room questions whenever activeRoom.questionIds changes
-  useEffect(() => {
-    if (!activeRoom || !activeRoom.questionIds?.length) {
-      setRoomQuestions([]);
-      return;
-    }
+  const players = useMemo<RoomPlayer[]>(() => {
+    if (!activeRoom?.players) return [];
+    return Object.values(activeRoom.players);
+  }, [activeRoom?.players]);
 
-    const byId = new Map(allQuestions.map((q) => [q.id, q]));
-    const resolved = activeRoom.questionIds
-      .map((id) => byId.get(id))
-      .filter((q): q is Question => Boolean(q));
+  const sortedPlayers = useMemo(
+    () =>
+      [...players].sort(
+        (a, b) =>
+          b.score - a.score ||
+          b.correctCount - a.correctCount ||
+          (a.joinedAt || 0) - (b.joinedAt || 0)
+      ),
+    [players]
+  );
 
-    if (resolved.length === activeRoom.questionIds.length) {
-      setRoomQuestions(resolved);
-      return;
-    }
-
-    // Fallback fetch in case local question snapshot hasn't loaded every question
-    void getDocs(query(collection(db, 'questions'), where('status', '==', 'published'), limit(200)))
-      .then((snap) => {
-        const fetched = new Map(
-          snap.docs.map((d) => [d.id, { id: d.id, ...(d.data() as Omit<Question, 'id'>) }])
-        );
-        const list = activeRoom.questionIds
-          .map((id) => fetched.get(id))
-          .filter((q): q is Question => Boolean(q));
-        setRoomQuestions(list);
-      })
-      .catch(() => {});
-  }, [activeRoom, allQuestions]);
+  const roomQuestions = useMemo<RoomQuestion[]>(
+    () => (Array.isArray(activeRoom?.questions) ? activeRoom.questions : []),
+    [activeRoom?.questions]
+  );
 
   // Reset local selection when question index advances
   const currentQIdx = activeRoom?.currentQuestionIndex ?? 0;
   useEffect(() => {
     advancingRef.current = false;
-    const me = players.find((p) => p.uid === profile.uid);
-    if (me && me.lastAnsweredIndex === currentQIdx && typeof me.lastSelectedIndex === 'number') {
+    const me = activeRoom?.players?.[myUid];
+    if (me && me.lastAnsweredIndex === currentQIdx && me.lastSelectedIndex >= 0) {
       setSelectedOption(me.lastSelectedIndex);
     } else {
       setSelectedOption(null);
     }
-  }, [currentQIdx, activeRoom?.id, players, profile.uid]);
+  }, [currentQIdx, activeRoom?.roomCode, activeRoom?.players, myUid]);
 
   // Synchronized countdown timer driven by Firestore questionStartedAt
   useEffect(() => {
-    if (!activeRoom || activeRoom.status !== 'in_progress') {
+    if (!activeRoom || activeRoom.status !== 'playing') {
       setSecondsLeft(0);
       return;
     }
@@ -207,15 +308,15 @@ export function CustomMultiplayer({
   }, [activeRoom]);
 
   const persistPlayerOutcome = useCallback(
-    async (room: CustomRoom, sortedResults: RoomPlayerDoc[]) => {
+    async (room: CustomRoom, sortedResults: RoomPlayer[]) => {
       if (persistedFinishRef.current) return;
       persistedFinishRef.current = true;
 
-      const myResult = sortedResults.find((r) => r.uid === profile.uid);
+      const myResult = sortedResults.find((r) => r.uid === myUid);
       if (!myResult) return;
 
       const winner = sortedResults[0] || null;
-      const isWinner = winner?.uid === profile.uid;
+      const isWinner = winner?.uid === myUid;
       const xpEarned = Math.min(400, 30 + myResult.correctCount * 18 + (isWinner ? 60 : 0));
       const nextXp = profile.xp + xpEarned;
       const levelInfo = computeLevelState(nextXp);
@@ -228,6 +329,7 @@ export function CustomMultiplayer({
 
       updateLocalProfile({
         ...profile,
+        uid: myUid,
         xp: nextXp,
         level: levelInfo.level,
         gamesPlayed: nextGames,
@@ -240,71 +342,71 @@ export function CustomMultiplayer({
 
       if (!auth.currentUser) return;
 
-      const batch = writeBatch(db);
-      batch.update(doc(db, 'users', profile.uid), {
-        xp: nextXp,
-        level: levelInfo.level,
-        gamesPlayed: nextGames,
-        gamesWon: nextWins,
-        customWins: nextCustomWins,
-        correctAnswers: nextCorrect,
-        totalQuestionsAnswered: nextTotalQ,
-        accuracy: nextAcc,
-        updatedAt: serverTimestamp(),
-      });
+      try {
+        const batch = writeBatch(db);
+        const userRef = doc(db, 'users', myUid);
+        const userSnap = await getDoc(userRef);
+        if (userSnap.exists()) {
+          batch.update(userRef, {
+            xp: nextXp,
+            level: levelInfo.level,
+            gamesPlayed: nextGames,
+            gamesWon: nextWins,
+            customWins: nextCustomWins,
+            correctAnswers: nextCorrect,
+            totalQuestionsAnswered: nextTotalQ,
+            accuracy: nextAcc,
+            updatedAt: serverTimestamp(),
+          });
 
-      batch.set(doc(db, 'leaderboard', profile.uid), {
-        uid: profile.uid,
-        playerId: profile.playerId,
-        displayName: profile.displayName,
-        avatarUrl: profile.avatarUrl,
-        level: levelInfo.level,
-        xp: nextXp,
-        rankPoints: profile.rankPoints,
-        weeklyRankPoints: profile.weeklyRankPoints,
-        monthlyRankPoints: profile.monthlyRankPoints,
-        accuracy: nextAcc,
-        customWins: nextCustomWins,
-        eventWins: profile.eventWins,
-        gamesPlayed: nextGames,
-        updatedAt: serverTimestamp(),
-      });
+          batch.set(doc(db, 'leaderboard', myUid), {
+            uid: myUid,
+            playerId: profile.playerId,
+            displayName: profile.displayName,
+            avatarUrl: profile.avatarUrl,
+            level: levelInfo.level,
+            xp: nextXp,
+            rankPoints: profile.rankPoints,
+            weeklyRankPoints: profile.weeklyRankPoints,
+            monthlyRankPoints: profile.monthlyRankPoints,
+            accuracy: nextAcc,
+            customWins: nextCustomWins,
+            eventWins: profile.eventWins,
+            gamesPlayed: nextGames,
+            updatedAt: serverTimestamp(),
+          });
+        }
 
-      if (room.hostUid === profile.uid) {
-        batch.set(doc(db, 'customMatches', `${room.id}_${Date.now()}`), {
-          roomId: room.id,
-          roomCode: room.roomCode,
-          hostUid: room.hostUid,
-          participantUids: sortedResults.map((r) => r.uid).slice(0, 12),
-          winnerUid: winner?.uid || profile.uid,
-          winnerName: winner?.displayName || profile.displayName,
-          subjectName: room.subjectName,
-          results: sortedResults.slice(0, 12).map((r) => ({
-            uid: r.uid,
-            displayName: r.displayName,
-            playerId: r.playerId,
-            avatarUrl: r.avatarUrl,
-            score: r.score,
-            correctCount: r.correctCount,
-          })),
-          createdAt: serverTimestamp(),
-        });
+        if (room.hostUid === myUid) {
+          batch.set(doc(db, 'customMatches', `${room.roomCode}_${Date.now()}`), {
+            roomId: room.roomCode,
+            roomCode: room.roomCode,
+            hostUid: room.hostUid,
+            participantUids: sortedResults.map((r) => r.uid).slice(0, 12),
+            winnerUid: winner?.uid || myUid,
+            winnerName: winner?.displayName || profile.displayName,
+            subjectName: room.subjectName,
+            results: sortedResults.slice(0, 12).map((r) => ({
+              uid: r.uid,
+              displayName: r.displayName,
+              playerId: r.playerId,
+              avatarUrl: r.avatarUrl,
+              score: r.score,
+              correctCount: r.correctCount,
+            })),
+            createdAt: serverTimestamp(),
+          });
+        }
+
+        await batch.commit();
+      } catch (err) {
+        console.error('[CustomMultiplayer] Persist match outcome failed:', err);
       }
-
-      await batch.commit().catch(() => {});
     },
-    [profile, updateLocalProfile]
+    [myUid, profile, updateLocalProfile]
   );
 
   // Trigger final outcome persistence + victory chime when room reaches 'finished'
-  const sortedPlayers = useMemo(
-    () =>
-      [...players].sort(
-        (a, b) => b.score - a.score || b.correctCount - a.correctCount
-      ),
-    [players]
-  );
-
   useEffect(() => {
     if (activeRoom?.status === 'finished' && sortedPlayers.length > 0 && !persistedFinishRef.current) {
       arenaAudio.playVictory();
@@ -314,8 +416,8 @@ export function CustomMultiplayer({
 
   // Host orchestrates synced reveal & question progression in Firestore
   useEffect(() => {
-    if (!activeRoom || activeRoom.status !== 'in_progress') return;
-    if (activeRoom.hostUid !== profile.uid) return;
+    if (!activeRoom || activeRoom.status !== 'playing') return;
+    if (activeRoom.hostUid !== myUid) return;
     if (roomQuestions.length === 0) return;
 
     const qIdx = activeRoom.currentQuestionIndex ?? 0;
@@ -325,10 +427,12 @@ export function CustomMultiplayer({
       connectedPlayers.every((p) => p.lastAnsweredIndex === qIdx);
 
     if (!activeRoom.revealAnswer && (allAnswered || secondsLeft <= 0)) {
-      void updateDoc(doc(db, 'customRooms', activeRoom.id), {
+      void updateDoc(doc(db, 'rooms', activeRoom.roomCode), {
         revealAnswer: true,
         updatedAt: serverTimestamp(),
-      }).catch(() => {});
+      }).catch((err) => {
+        console.error('[CustomMultiplayer] Failed to reveal answer:', err);
+      });
       return;
     }
 
@@ -337,53 +441,69 @@ export function CustomMultiplayer({
       const timer = window.setTimeout(() => {
         const nextIdx = qIdx + 1;
         if (nextIdx >= roomQuestions.length) {
-          void updateDoc(doc(db, 'customRooms', activeRoom.id), {
+          void updateDoc(doc(db, 'rooms', activeRoom.roomCode), {
             status: 'finished',
             revealAnswer: false,
             updatedAt: serverTimestamp(),
-          }).catch(() => {
+          }).catch((err) => {
+            console.error('[CustomMultiplayer] Failed to finish match:', err);
             advancingRef.current = false;
           });
         } else {
-          void updateDoc(doc(db, 'customRooms', activeRoom.id), {
+          void updateDoc(doc(db, 'rooms', activeRoom.roomCode), {
             currentQuestionIndex: nextIdx,
             questionStartedAt: Date.now(),
             revealAnswer: false,
             updatedAt: serverTimestamp(),
-          }).catch(() => {
+          }).catch((err) => {
+            console.error('[CustomMultiplayer] Failed to advance question:', err);
             advancingRef.current = false;
           });
         }
       }, 2200);
       return () => window.clearTimeout(timer);
     }
-  }, [activeRoom, players, roomQuestions.length, secondsLeft, profile.uid]);
+  }, [activeRoom, players, roomQuestions.length, secondsLeft, myUid]);
+
+  const buildDeckForRoom = useCallback(
+    (subjId: string, diff: Difficulty, count: number): RoomQuestion[] => {
+      let pool = allQuestions.filter((q) => q.status === 'published');
+      if (subjId !== 'all') {
+        const bySubj = pool.filter((q) => q.subjectId === subjId);
+        if (bySubj.length >= 3) pool = bySubj;
+      }
+      const byDiff = pool.filter((q) => q.difficulty === diff);
+      if (byDiff.length >= Math.min(3, count)) pool = byDiff;
+      const shuffled = [...pool].sort(() => Math.random() - 0.5).slice(0, count);
+      return toRoomQuestions(shuffled);
+    },
+    [allQuestions]
+  );
 
   const handleCreateRoom = async () => {
     setErrorMsg(null);
     arenaAudio.playClick();
-    if (!auth.currentUser) {
-      setErrorMsg('Please connect a Google account or enable Firebase Anonymous Auth to host live multiplayer rooms.');
+
+    const uid = await ensureRoomAuthUid();
+    if (!uid) return;
+
+    const publishedCount = allQuestions.filter((q) => q.status === 'published').length;
+    if (publishedCount < 3) {
+      const msg = 'At least 3 published questions are required to create a Custom Room.';
+      setErrorMsg(msg);
+      showToast('error', msg);
+      return;
+    }
+
+    const selectedQuestions = buildDeckForRoom(selectedSubjectId, difficulty, questionCount);
+    if (selectedQuestions.length < 3) {
+      const msg = 'Not enough published questions found for a Custom Room.';
+      setErrorMsg(msg);
+      showToast('error', msg);
       return;
     }
 
     persistedFinishRef.current = false;
-    let pool = allQuestions.filter((q) => q.status === 'published');
-    if (selectedSubjectId !== 'all') {
-      const bySubj = pool.filter((q) => q.subjectId === selectedSubjectId);
-      if (bySubj.length > 0) pool = bySubj;
-    }
-    const byDiff = pool.filter((q) => q.difficulty === difficulty);
-    if (byDiff.length >= Math.min(3, questionCount)) pool = byDiff;
-
-    if (pool.length < 3) {
-      setErrorMsg('At least 3 published questions are required to create a Custom Room.');
-      return;
-    }
-
-    const shuffled = [...pool].sort(() => Math.random() - 0.5).slice(0, questionCount);
-    const roomCode = generateRoomCode();
-    const roomId = `room_${roomCode}_${Date.now()}`;
     const subjName =
       selectedSubjectId === 'all'
         ? 'Mixed Tech'
@@ -391,28 +511,16 @@ export function CustomMultiplayer({
 
     setBusyAction(true);
     try {
-      await setDoc(doc(db, 'customRooms', roomId), {
-        roomCode,
-        hostUid: profile.uid,
-        hostName: profile.displayName,
-        subjectId: selectedSubjectId,
-        subjectName: subjName,
-        difficulty,
-        questionCount: shuffled.length,
-        timePerQuestion,
-        maxPlayers,
-        playerCount: 1,
-        status: 'waiting',
-        questionIds: shuffled.map((q) => q.id),
-        currentQuestionIndex: 0,
-        questionStartedAt: 0,
-        revealAnswer: false,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      // Pick a unique 6-character uppercase alphanumeric Room Code and use it directly as the Doc ID
+      let roomCode = generateRoomCode();
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const existingSnap = await getDoc(doc(db, 'rooms', roomCode));
+        if (!existingSnap.exists()) break;
+        roomCode = generateRoomCode();
+      }
 
-      await setDoc(doc(db, 'customRooms', roomId, 'players', profile.uid), {
-        uid: profile.uid,
+      const hostPlayer: RoomPlayer = {
+        uid,
         displayName: profile.displayName,
         playerId: profile.playerId,
         avatarUrl: profile.avatarUrl,
@@ -422,13 +530,40 @@ export function CustomMultiplayer({
         connected: true,
         lastAnsweredIndex: -1,
         lastSelectedIndex: -1,
-        joinedAt: serverTimestamp(),
+        joinedAt: Date.now(),
+      };
+
+      await setDoc(doc(db, 'rooms', roomCode), {
+        roomCode,
+        hostUid: uid,
+        hostName: profile.displayName,
+        subjectId: selectedSubjectId,
+        subjectName: subjName,
+        difficulty,
+        questionCount: selectedQuestions.length,
+        timePerQuestion,
+        maxPlayers,
+        playerCount: 1,
+        status: 'waiting',
+        players: {
+          [uid]: hostPlayer,
+        },
+        playerUids: [uid],
+        questions: selectedQuestions,
+        currentQuestionIndex: 0,
+        questionStartedAt: 0,
+        revealAnswer: false,
+        createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
 
-      setActiveRoomId(roomId);
+      setActiveRoomCode(roomCode);
+      showToast('success', `Room ${roomCode} created! Share the code or invite link.`);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to create room.');
+      console.error('[CustomMultiplayer] Create room failed:', err);
+      const msg = formatRoomFirebaseError(err, 'Failed to create room.');
+      setErrorMsg(msg);
+      showToast('error', msg);
     } finally {
       setBusyAction(false);
     }
@@ -438,118 +573,169 @@ export function CustomMultiplayer({
     async (codeRaw: string) => {
       setErrorMsg(null);
       arenaAudio.playClick();
-      if (!auth.currentUser) {
-        setErrorMsg('Please connect a Google account to join live multiplayer rooms.');
-        return;
-      }
+
+      const uid = await ensureRoomAuthUid();
+      if (!uid) return;
 
       persistedFinishRef.current = false;
-      const code = codeRaw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
-      if (code.length !== 6) {
-        setErrorMsg('Enter a valid 6-character Room Code.');
+      const normalizedCode = codeRaw.trim().toUpperCase();
+      setJoinCode(normalizedCode);
+
+      if (!ROOM_CODE_PATTERN.test(normalizedCode)) {
+        const msg = 'Enter a valid 6-character alphanumeric Room Code (e.g., HR48K2).';
+        setErrorMsg(msg);
+        showToast('error', msg);
         return;
       }
 
       setBusyAction(true);
       try {
-        const snap = await getDocs(
-          query(
-            collection(db, 'customRooms'),
-            where('roomCode', '==', code),
-            limit(5)
-          )
-        );
-        const rDoc = snap.docs.find((d) => (d.data() as CustomRoom).status === 'waiting');
-        if (!rDoc) {
-          setErrorMsg('Room not found or match has already started.');
-          return;
-        }
+        const roomRef = doc(db, 'rooms', normalizedCode);
 
-        const rData = rDoc.data() as CustomRoom;
-        const playersSnap = await getDocs(collection(db, 'customRooms', rDoc.id, 'players'));
-        const alreadyIn = playersSnap.docs.some((d) => d.id === profile.uid);
+        await runTransaction(db, async (tx) => {
+          const snap = await tx.get(roomRef);
+          if (!snap.exists()) {
+            throw new RoomActionError('Room not found. Check the 6-character code and try again.');
+          }
 
-        if (!alreadyIn && playersSnap.size >= rData.maxPlayers) {
-          setErrorMsg('This room is already full.');
-          return;
-        }
+          const rData = snap.data() as Omit<CustomRoom, 'id'>;
+          const playersMap = rData.players || {};
+          const uidList = Array.isArray(rData.playerUids) ? rData.playerUids : Object.keys(playersMap);
+          const alreadyIn = Boolean(playersMap[uid]) || uidList.includes(uid);
 
-        await setDoc(doc(db, 'customRooms', rDoc.id, 'players', profile.uid), {
-          uid: profile.uid,
-          displayName: profile.displayName,
-          playerId: profile.playerId,
-          avatarUrl: profile.avatarUrl,
-          isReady: false,
-          score: 0,
-          correctCount: 0,
-          connected: true,
-          lastAnsweredIndex: -1,
-          lastSelectedIndex: -1,
-          joinedAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
+          if (!alreadyIn) {
+            if (rData.status === 'playing') {
+              throw new RoomActionError('Match already started. You cannot join an active match.');
+            }
+            if (rData.status === 'finished') {
+              throw new RoomActionError('This match has already finished.');
+            }
+            if (rData.status !== 'waiting') {
+              throw new RoomActionError('This room is not currently accepting players.');
+            }
+
+            const currentCount = Math.max(uidList.length, Object.keys(playersMap).length);
+            if (currentCount >= rData.maxPlayers) {
+              throw new RoomActionError('This room is already full.');
+            }
+
+            const joiningPlayer: RoomPlayer = {
+              uid,
+              displayName: profile.displayName,
+              playerId: profile.playerId,
+              avatarUrl: profile.avatarUrl,
+              isReady: false,
+              score: 0,
+              correctCount: 0,
+              connected: true,
+              lastAnsweredIndex: -1,
+              lastSelectedIndex: -1,
+              joinedAt: Date.now(),
+            };
+
+            tx.update(roomRef, {
+              [`players.${uid}`]: joiningPlayer,
+              playerUids: arrayUnion(uid),
+              playerCount: Math.min(rData.maxPlayers, currentCount + 1),
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            if (rData.status === 'finished') {
+              throw new RoomActionError('This match has already finished.');
+            }
+            tx.update(roomRef, {
+              [`players.${uid}.connected`]: true,
+              updatedAt: serverTimestamp(),
+            });
+          }
         });
 
-        if (!alreadyIn) {
-          await updateDoc(doc(db, 'customRooms', rDoc.id), {
-            playerCount: Math.min(rData.maxPlayers, playersSnap.size + 1),
-            updatedAt: serverTimestamp(),
-          }).catch(() => {});
-        }
-
-        setActiveRoomId(rDoc.id);
+        setActiveRoomCode(normalizedCode);
+        showToast('success', `Joined room ${normalizedCode}!`);
       } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : 'Failed to join room.');
+        console.error(`[CustomMultiplayer] Join room (${normalizedCode}) failed:`, err);
+        const msg = formatRoomFirebaseError(err, 'Failed to join room.');
+        setErrorMsg(msg);
+        showToast('error', msg);
       } finally {
         setBusyAction(false);
       }
     },
-    [profile.uid, profile.displayName, profile.playerId, profile.avatarUrl]
+    [ensureRoomAuthUid, profile.avatarUrl, profile.displayName, profile.playerId, showToast]
   );
 
-  // Auto-join from shareable ?room=XXXXXX invite URL
+  // Auto-join from shareable ?room=XXXXXX invite URL once authReady settles
   useEffect(() => {
-    if (!initialJoinCode || autoJoinedRef.current) return;
+    if (!initialJoinCode || autoJoinedRef.current || !authReady) return;
     autoJoinedRef.current = true;
-    setJoinCode(initialJoinCode);
+    const cleanInitial = initialJoinCode.trim().toUpperCase();
+    setJoinCode(cleanInitial);
     onConsumeInitialJoinCode?.();
-    if (auth.currentUser) {
-      void handleJoinRoom(initialJoinCode);
-    }
-  }, [initialJoinCode, onConsumeInitialJoinCode, handleJoinRoom]);
+    void handleJoinRoom(cleanInitial);
+  }, [initialJoinCode, authReady, onConsumeInitialJoinCode, handleJoinRoom]);
 
   const handleToggleReady = async () => {
-    if (!activeRoom) return;
-    const me = players.find((p) => p.uid === profile.uid);
+    if (!activeRoom || activeRoom.status !== 'waiting') return;
+    const me = activeRoom.players?.[myUid];
     if (!me) return;
     arenaAudio.playClick();
-    await updateDoc(doc(db, 'customRooms', activeRoom.id, 'players', profile.uid), {
-      isReady: !me.isReady,
-      updatedAt: serverTimestamp(),
-    }).catch(() => {});
+    try {
+      await updateDoc(doc(db, 'rooms', activeRoom.roomCode), {
+        [`players.${myUid}.isReady`]: !me.isReady,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      console.error('[CustomMultiplayer] Toggle ready failed:', err);
+      const msg = formatRoomFirebaseError(err, 'Unable to update ready status.');
+      setErrorMsg(msg);
+      showToast('error', msg);
+    }
   };
 
   const handleStartMatch = async () => {
-    if (!activeRoom || activeRoom.hostUid !== profile.uid) return;
+    if (!activeRoom || activeRoom.hostUid !== myUid) return;
     arenaAudio.playClick();
     setErrorMsg(null);
+    setBusyAction(true);
+
     try {
-      await updateDoc(doc(db, 'customRooms', activeRoom.id), {
-        status: 'in_progress',
+      const deck =
+        activeRoom.questions && activeRoom.questions.length >= 3
+          ? activeRoom.questions
+          : buildDeckForRoom(
+              activeRoom.subjectId,
+              activeRoom.difficulty,
+              activeRoom.questionCount
+            );
+
+      if (deck.length < 3) {
+        throw new RoomActionError('Not enough published questions available to start the match.');
+      }
+
+      await updateDoc(doc(db, 'rooms', activeRoom.roomCode), {
+        status: 'playing',
+        questions: deck,
+        questionCount: deck.length,
         currentQuestionIndex: 0,
         questionStartedAt: Date.now(),
         revealAnswer: false,
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to start match.');
+      console.error('[CustomMultiplayer] Start match failed:', err);
+      const msg = formatRoomFirebaseError(err, 'Unable to start match.');
+      setErrorMsg(msg);
+      showToast('error', msg);
+    } finally {
+      setBusyAction(false);
     }
   };
 
   const handleSubmitAnswer = async (idx: number) => {
-    if (!activeRoom || activeRoom.status !== 'in_progress' || activeRoom.revealAnswer) return;
+    if (!activeRoom || activeRoom.status !== 'playing' || activeRoom.revealAnswer) return;
     const qIdx = activeRoom.currentQuestionIndex ?? 0;
     const q = roomQuestions[qIdx];
-    const me = players.find((p) => p.uid === profile.uid);
+    const me = activeRoom.players?.[myUid];
     if (!q || !me || me.lastAnsweredIndex === qIdx || selectedOption !== null) return;
 
     setSelectedOption(idx);
@@ -561,40 +747,53 @@ export function CustomMultiplayer({
     }
 
     const pointsEarned = isCorrect ? Math.round(100 + secondsLeft * 5) : 0;
-    await updateDoc(doc(db, 'customRooms', activeRoom.id, 'players', profile.uid), {
-      score: me.score + pointsEarned,
-      correctCount: me.correctCount + (isCorrect ? 1 : 0),
-      lastAnsweredIndex: qIdx,
-      lastSelectedIndex: idx,
-      updatedAt: serverTimestamp(),
-    }).catch(() => {});
+    try {
+      await updateDoc(doc(db, 'rooms', activeRoom.roomCode), {
+        [`players.${myUid}.score`]: me.score + pointsEarned,
+        [`players.${myUid}.correctCount`]: me.correctCount + (isCorrect ? 1 : 0),
+        [`players.${myUid}.lastAnsweredIndex`]: qIdx,
+        [`players.${myUid}.lastSelectedIndex`]: idx,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      console.error('[CustomMultiplayer] Submit answer failed:', err);
+      showToast('error', formatRoomFirebaseError(err, 'Failed to sync your answer.'));
+    }
   };
 
   const handleLeaveRoom = async () => {
     if (!activeRoom) {
-      setActiveRoomId(null);
+      setActiveRoomCode(null);
       return;
     }
     arenaAudio.playClick();
-    const roomId = activeRoom.id;
-    const isHost = activeRoom.hostUid === profile.uid;
-    const isWaiting = activeRoom.status === 'waiting';
+    const roomCode = activeRoom.roomCode;
+    const isHost = activeRoom.hostUid === myUid;
+    const roomStatus = activeRoom.status;
+    const currentCount = players.length;
 
-    setActiveRoomId(null);
+    setActiveRoomCode(null);
     setActiveRoom(null);
-    setPlayers([]);
 
     if (auth.currentUser) {
-      if (isHost && isWaiting) {
-        await deleteDoc(doc(db, 'customRooms', roomId)).catch(() => {});
-      } else {
-        await deleteDoc(doc(db, 'customRooms', roomId, 'players', profile.uid)).catch(() => {});
-        if (isWaiting) {
-          await updateDoc(doc(db, 'customRooms', roomId), {
-            playerCount: Math.max(0, players.length - 1),
+      try {
+        if (isHost && roomStatus === 'waiting') {
+          await deleteDoc(doc(db, 'rooms', roomCode));
+        } else if (roomStatus === 'waiting') {
+          await updateDoc(doc(db, 'rooms', roomCode), {
+            [`players.${myUid}`]: deleteField(),
+            playerUids: arrayRemove(myUid),
+            playerCount: Math.max(0, currentCount - 1),
             updatedAt: serverTimestamp(),
-          }).catch(() => {});
+          });
+        } else if (roomStatus === 'playing') {
+          await updateDoc(doc(db, 'rooms', roomCode), {
+            [`players.${myUid}.connected`]: false,
+            updatedAt: serverTimestamp(),
+          });
         }
+      } catch (err) {
+        console.error('[CustomMultiplayer] Leave room cleanup error:', err);
       }
     }
   };
@@ -603,17 +802,54 @@ export function CustomMultiplayer({
     try {
       await navigator.clipboard.writeText(text);
       setCopiedLabel(type);
+      showToast(
+        'success',
+        type === 'code'
+          ? 'Room code copied to clipboard.'
+          : type === 'link'
+            ? 'Invite link copied to clipboard.'
+            : 'Invite message copied to clipboard.'
+      );
       window.setTimeout(() => setCopiedLabel(null), 1800);
     } catch {
-      // ignore clipboard restrictions
+      showToast('info', 'Copy failed — please copy manually.');
     }
   };
+
+  const toastBanner = toast && (
+    <div
+      role="alert"
+      className={`fixed bottom-24 lg:bottom-6 right-4 left-4 sm:left-auto sm:max-w-md z-50 rounded-2xl border backdrop-blur-xl px-4 py-3 shadow-2xl flex items-start gap-3 ${
+        toast.type === 'error'
+          ? 'bg-rose-950/90 border-rose-500/50 text-rose-100'
+          : toast.type === 'success'
+            ? 'bg-emerald-950/90 border-emerald-500/50 text-emerald-100'
+            : 'bg-slate-900/95 border-cyan-400/40 text-cyan-100'
+      }`}
+    >
+      {toast.type === 'error' ? (
+        <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+      ) : (
+        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+      )}
+      <span className="text-xs leading-relaxed flex-1">{toast.message}</span>
+      <button
+        type="button"
+        onClick={() => setToast(null)}
+        aria-label="Dismiss notification"
+        className="text-slate-400 hover:text-white cursor-pointer"
+      >
+        <X className="w-4 h-4" />
+      </button>
+    </div>
+  );
 
   // --- 1. Render Final Results Podium ---
   if (activeRoom && activeRoom.status === 'finished') {
     const winner = sortedPlayers[0] || null;
     return (
       <div className="max-w-2xl mx-auto space-y-5">
+        {toastBanner}
         <div className="glass-panel-accent rounded-3xl p-6 sm:p-8 text-center space-y-5">
           <div className="mx-auto w-14 h-14 rounded-2xl bg-amber-500/15 border border-amber-400/40 flex items-center justify-center text-amber-400">
             <Crown className="w-7 h-7" />
@@ -649,7 +885,7 @@ export function CustomMultiplayer({
                   />
                   <div className="min-w-0">
                     <div className="text-sm font-semibold text-white truncate">
-                      {r.displayName} {r.uid === profile.uid ? '(You)' : ''}
+                      {r.displayName} {r.uid === myUid ? '(You)' : ''}
                     </div>
                     <div className="text-xs text-slate-400 font-mono-num">
                       {r.correctCount}/{activeRoom.questionCount} correct
@@ -675,17 +911,18 @@ export function CustomMultiplayer({
     );
   }
 
-  // --- 2. Render Active In-Progress Match ---
-  if (activeRoom && activeRoom.status === 'in_progress') {
+  // --- 2. Render Active Playing Match ---
+  if (activeRoom && activeRoom.status === 'playing') {
     const qIdx = activeRoom.currentQuestionIndex ?? 0;
     const q = roomQuestions[qIdx];
-    const me = players.find((p) => p.uid === profile.uid);
+    const me = activeRoom.players?.[myUid];
     const hasAnswered = me?.lastAnsweredIndex === qIdx || selectedOption !== null;
     const isReveal = Boolean(activeRoom.revealAnswer);
 
     if (!q) {
       return (
         <div className="max-w-xl mx-auto glass-panel-accent rounded-3xl p-8 text-center space-y-3">
+          {toastBanner}
           <div className="mx-auto w-8 h-8 rounded-full border-2 border-cyan-400 border-t-transparent animate-spin" />
           <p className="text-sm text-slate-300">Syncing room question deck...</p>
         </div>
@@ -694,6 +931,7 @@ export function CustomMultiplayer({
 
     return (
       <div className="max-w-4xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-5">
+        {toastBanner}
         <div className="lg:col-span-8 space-y-4">
           <div className="glass-panel-accent rounded-3xl p-4 sm:p-5 flex items-center justify-between">
             <div>
@@ -807,10 +1045,10 @@ export function CustomMultiplayer({
                     />
                     <div className="min-w-0">
                       <div className="text-xs font-semibold text-white truncate">
-                        {p.displayName} {p.uid === profile.uid ? '(You)' : ''}
+                        {p.displayName} {p.uid === myUid ? '(You)' : ''}
                       </div>
                       <div className="text-[11px] text-slate-400">
-                        {answeredThisQ ? 'Locked In' : 'Thinking'}
+                        {!p.connected ? 'Disconnected' : answeredThisQ ? 'Locked In' : 'Thinking'}
                       </div>
                     </div>
                   </div>
@@ -828,12 +1066,15 @@ export function CustomMultiplayer({
 
   // --- 3. Render Waiting Lobby ---
   if (activeRoom) {
-    const isHost = activeRoom.hostUid === profile.uid;
-    const me = players.find((p) => p.uid === profile.uid);
+    const isHost = activeRoom.hostUid === myUid;
+    const me = activeRoom.players?.[myUid];
     const connectedCount = players.filter((p) => p.connected).length;
-    const allGuestsReady = players
-      .filter((p) => p.uid !== activeRoom.hostUid && p.connected)
-      .every((p) => p.isReady);
+    const readyGuestsCount = players.filter(
+      (p) => p.uid !== activeRoom.hostUid && p.connected && p.isReady
+    ).length;
+    const totalGuestsCount = players.filter(
+      (p) => p.uid !== activeRoom.hostUid && p.connected
+    ).length;
     const inviteLink =
       typeof window !== 'undefined'
         ? `${window.location.origin}/?room=${activeRoom.roomCode}`
@@ -841,6 +1082,7 @@ export function CustomMultiplayer({
 
     return (
       <div className="max-w-3xl mx-auto space-y-5">
+        {toastBanner}
         <div className="glass-panel-accent rounded-3xl p-5 sm:p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.08] pb-4">
             <div>
@@ -881,8 +1123,9 @@ export function CustomMultiplayer({
           </div>
 
           {errorMsg && (
-            <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-4 py-3 text-xs text-rose-300">
-              {errorMsg}
+            <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-4 py-3 text-xs text-rose-300 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>{errorMsg}</span>
             </div>
           )}
 
@@ -892,11 +1135,14 @@ export function CustomMultiplayer({
               <span>
                 Players ({players.length}/{activeRoom.maxPlayers})
               </span>
-              <span>Real-time Cloud Lobby</span>
+              <span className="inline-flex items-center gap-1.5 text-emerald-400">
+                <Wifi className="w-3.5 h-3.5" />
+                Real-time Cloud Lobby
+              </span>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {players.map((p) => (
+              {sortedPlayers.map((p) => (
                 <div
                   key={p.uid}
                   className="flex items-center justify-between rounded-2xl glass-inset p-3.5"
@@ -910,7 +1156,9 @@ export function CustomMultiplayer({
                     />
                     <div className="min-w-0">
                       <div className="text-sm font-semibold text-white truncate flex items-center gap-1.5">
-                        <span>{p.displayName}</span>
+                        <span>
+                          {p.displayName} {p.uid === myUid ? '(You)' : ''}
+                        </span>
                         {p.uid === activeRoom.hostUid && (
                           <Crown className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                         )}
@@ -927,7 +1175,7 @@ export function CustomMultiplayer({
                         : 'text-amber-400'
                     }`}
                   >
-                    {p.uid === activeRoom.hostUid ? 'Host' : p.isReady ? 'Ready' : 'Not Ready'}
+                    {p.uid === activeRoom.hostUid ? 'Host' : p.isReady ? 'Ready' : 'Joined'}
                   </span>
                 </div>
               ))}
@@ -952,16 +1200,18 @@ export function CustomMultiplayer({
             {isHost ? (
               <button
                 type="button"
-                disabled={connectedCount < 2 || !allGuestsReady}
+                disabled={busyAction || connectedCount < 2}
                 onClick={() => void handleStartMatch()}
                 className="inline-flex items-center gap-2 rounded-xl btn-arena-primary disabled:opacity-50 px-6 py-2.5 text-sm font-semibold text-white min-h-[46px] cursor-pointer"
               >
                 <Play className="w-4 h-4" />
-                {connectedCount < 2
-                  ? 'Waiting for Opponent (1/2)'
-                  : !allGuestsReady
-                    ? 'Waiting for Ready'
-                    : 'Start Match'}
+                {busyAction
+                  ? 'Starting Match...'
+                  : connectedCount < 2
+                    ? `Waiting for Opponent (${connectedCount}/${activeRoom.maxPlayers})`
+                    : readyGuestsCount < totalGuestsCount
+                      ? `Start Match (${readyGuestsCount}/${totalGuestsCount} Ready)`
+                      : 'Start Match'}
               </button>
             ) : (
               <button
@@ -986,13 +1236,14 @@ export function CustomMultiplayer({
   // --- 4. Render Create / Join Custom Room Hub ---
   return (
     <div className="space-y-5">
+      {toastBanner}
       <div className="flex items-center justify-between gap-4">
         <div>
           <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
             Custom 1v1 &amp; Private Rooms
           </h2>
           <p className="text-sm text-slate-400">
-            Generate a 6-digit invite code &amp; link to duel friends in real time.
+            Generate a 6-character invite code &amp; link to duel friends in real time.
           </p>
         </div>
         <button
@@ -1004,10 +1255,10 @@ export function CustomMultiplayer({
         </button>
       </div>
 
-      {!auth.currentUser && (
+      {authReady && !firebaseUser && (
         <div className="glass-panel-accent rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
           <div className="text-xs text-cyan-100">
-            Connect a Google account (or enable Anonymous Auth in Firebase) to host and join cross-device multiplayer rooms.
+            Sign in with Google (or we will attempt Guest Anonymous Auth) to host and join cross-device multiplayer rooms.
           </div>
           <button
             type="button"
@@ -1019,9 +1270,10 @@ export function CustomMultiplayer({
         </div>
       )}
 
-      {errorMsg && (
-        <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-4 py-3 text-xs text-rose-300">
-          {errorMsg}
+      {(errorMsg || authError) && (
+        <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-4 py-3 text-xs text-rose-300 flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>{errorMsg || authError}</span>
         </div>
       )}
 
@@ -1107,11 +1359,15 @@ export function CustomMultiplayer({
 
           <button
             type="button"
-            disabled={busyAction}
+            disabled={busyAction || !authReady}
             onClick={() => void handleCreateRoom()}
             className="w-full min-h-[50px] rounded-xl btn-arena-primary disabled:opacity-60 text-sm font-semibold text-white cursor-pointer"
           >
-            {busyAction ? 'Creating Room...' : 'Create Room & Get 6-Digit Code'}
+            {!authReady
+              ? 'Initializing Session...'
+              : busyAction
+                ? 'Creating Room...'
+                : 'Create Room & Get 6-Character Code'}
           </button>
         </div>
 
@@ -1122,19 +1378,24 @@ export function CustomMultiplayer({
             <div className="flex gap-2">
               <input
                 type="text"
-                maxLength={6}
+                maxLength={10}
                 value={joinCode}
                 onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
-                placeholder="ABC123"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !busyAction && authReady) {
+                    void handleJoinRoom(joinCode);
+                  }
+                }}
+                placeholder="HR48K2"
                 className="flex-1 rounded-xl glass-inset px-4 py-2.5 font-mono-num text-sm uppercase tracking-widest text-white min-h-[46px]"
               />
               <button
                 type="button"
-                disabled={busyAction}
+                disabled={busyAction || !authReady}
                 onClick={() => void handleJoinRoom(joinCode)}
                 className="rounded-xl bg-cyan-400 hover:bg-cyan-300 px-5 text-sm font-semibold text-slate-950 min-h-[46px] cursor-pointer disabled:opacity-60 transition-colors"
               >
-                Join
+                {busyAction ? 'Joining...' : 'Join'}
               </button>
             </div>
           </div>
@@ -1155,29 +1416,36 @@ export function CustomMultiplayer({
               </p>
             ) : (
               <div className="divide-y divide-white/[0.06] max-h-60 overflow-y-auto">
-                {openRooms.map((r) => (
-                  <div
-                    key={r.id}
-                    className="flex items-center justify-between py-3 first:pt-0 last:pb-0 gap-3"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-sm font-semibold text-white truncate">
-                        {r.hostName}&apos;s Room ({r.roomCode})
-                      </div>
-                      <div className="text-xs text-slate-400">
-                        {r.subjectName} · {r.questionCount}Q · {r.playerCount}/{r.maxPlayers}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={busyAction}
-                      onClick={() => void handleJoinRoom(r.roomCode)}
-                      className="rounded-xl glass-inset hover:border-cyan-400/40 px-3.5 py-2 text-xs font-semibold text-cyan-300 shrink-0 cursor-pointer"
+                {openRooms.map((r) => {
+                  const activeCount = Math.max(
+                    r.playerUids?.length || 0,
+                    Object.keys(r.players || {}).length,
+                    r.playerCount || 0
+                  );
+                  return (
+                    <div
+                      key={r.id}
+                      className="flex items-center justify-between py-3 first:pt-0 last:pb-0 gap-3"
                     >
-                      Join
-                    </button>
-                  </div>
-                ))}
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-white truncate">
+                          {r.hostName}&apos;s Room ({r.roomCode})
+                        </div>
+                        <div className="text-xs text-slate-400">
+                          {r.subjectName} · {r.questionCount}Q · {activeCount}/{r.maxPlayers}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={busyAction || !authReady}
+                        onClick={() => void handleJoinRoom(r.roomCode)}
+                        className="rounded-xl glass-inset hover:border-cyan-400/40 px-3.5 py-2 text-xs font-semibold text-cyan-300 shrink-0 cursor-pointer disabled:opacity-60"
+                      >
+                        Join
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
