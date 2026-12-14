@@ -101,15 +101,17 @@ export function LeaderboardView() {
   const restList = rankedList.slice(3);
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="font-display text-2xl font-bold text-white">Live Leaderboard</h1>
-          <p className="text-sm text-slate-400">
-            Real-time standings synchronized directly from Firestore.
+          <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
+            Live Leaderboard
+          </h1>
+          <p className="text-sm text-slate-400 mt-0.5">
+            Real-time standings synchronized directly from Cloud Firestore.
           </p>
         </div>
-        <div className="text-xs text-slate-400 font-mono-num">
+        <div className="text-xs text-cyan-300 font-mono-num font-semibold">
           {rankedList.length} Active Players
         </div>
       </div>
@@ -126,10 +128,10 @@ export function LeaderboardView() {
                 arenaAudio.playClick();
                 setCategory(cat.id);
               }}
-              className={`whitespace-nowrap shrink-0 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors min-h-[40px] cursor-pointer ${
+              className={`whitespace-nowrap shrink-0 rounded-xl px-4 py-2 text-xs font-semibold transition-all min-h-[42px] cursor-pointer ${
                 active
-                  ? 'bg-blue-600 text-white shadow-sm'
-                  : 'bg-[#0D1323] border border-slate-800 text-slate-300 hover:text-white'
+                  ? 'btn-arena-primary text-white'
+                  : 'glass-panel text-slate-300 hover:text-white hover:border-white/20'
               }`}
             >
               {cat.label}
@@ -139,51 +141,70 @@ export function LeaderboardView() {
       </div>
 
       {loading ? (
-        <div className="rounded-2xl bg-[#0D1323] border border-slate-800 p-8 text-center text-sm text-slate-400">
+        <div className="glass-panel-accent rounded-3xl p-8 text-center text-sm text-slate-400">
           Loading live standings...
         </div>
       ) : rankedList.length === 0 ? (
-        <div className="rounded-2xl bg-[#0D1323] border border-slate-800 p-8 text-center text-sm text-slate-400">
+        <div className="glass-panel-accent rounded-3xl p-8 text-center text-sm text-slate-400">
           No players ranked in this category yet. Play a match to claim #1!
         </div>
       ) : (
         <>
           {/* Top 3 Podium Cards */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-end md:pt-2">
             {topThree.map((entry, idx) => {
               const isMe = entry.uid === profile?.uid;
+              const podiumOrder =
+                topThree.length === 3
+                  ? idx === 0
+                    ? 'order-1 md:order-2 md:-translate-y-2'
+                    : idx === 1
+                      ? 'order-2 md:order-1'
+                      : 'order-3'
+                  : '';
+
               const borderStyle =
                 idx === 0
-                  ? 'border-amber-400/60 bg-gradient-to-b from-amber-500/12 to-[#0D1323]'
+                  ? 'glass-panel-accent border-amber-400/55 bg-gradient-to-b from-amber-500/14 to-[#0B1221]/80'
                   : idx === 1
-                    ? 'border-slate-300/40 bg-gradient-to-b from-slate-400/10 to-[#0D1323]'
-                    : 'border-orange-500/40 bg-gradient-to-b from-orange-500/10 to-[#0D1323]';
+                    ? 'glass-panel border-cyan-400/40 bg-gradient-to-b from-cyan-500/10 to-[#0B1221]/80'
+                    : 'glass-panel border-blue-500/35 bg-gradient-to-b from-blue-500/10 to-[#0B1221]/80';
 
               return (
                 <div
                   key={entry.id}
-                  className={`rounded-2xl border p-5 flex flex-col items-center text-center space-y-3 ${borderStyle}`}
+                  className={`rounded-3xl border p-5 sm:p-6 flex flex-col items-center text-center space-y-3 ${borderStyle} ${podiumOrder}`}
                 >
                   <div className="flex items-center gap-1.5 font-mono-num text-xs font-bold text-slate-200">
                     {idx === 0 ? (
                       <Crown className="w-4 h-4 text-amber-400" />
                     ) : idx === 1 ? (
-                      <Medal className="w-4 h-4 text-slate-300" />
+                      <Medal className="w-4 h-4 text-cyan-300" />
                     ) : (
-                      <Award className="w-4 h-4 text-orange-400" />
+                      <Award className="w-4 h-4 text-blue-400" />
                     )}
                     <span>RANK #{idx + 1}</span>
                   </div>
 
-                  <img
-                    src={entry.avatarUrl}
-                    alt={entry.displayName}
-                    referrerPolicy="no-referrer"
-                    className="w-16 h-16 rounded-2xl object-cover border border-slate-700"
-                  />
+                  <div
+                    className={`w-16 h-16 sm:w-18 sm:h-18 rounded-2xl overflow-hidden border-2 bg-[#070B14] ${
+                      idx === 0
+                        ? 'border-amber-400/60 shadow-[0_0_24px_rgba(245,158,11,0.25)]'
+                        : idx === 1
+                          ? 'border-cyan-400/50'
+                          : 'border-blue-400/50'
+                    }`}
+                  >
+                    <img
+                      src={entry.avatarUrl}
+                      alt={entry.displayName}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
 
                   <div className="min-w-0 w-full">
-                    <div className="font-display text-base font-bold text-white truncate">
+                    <div className="font-display text-base sm:text-lg font-bold text-white truncate">
                       {entry.displayName} {isMe ? '(You)' : ''}
                     </div>
                     <div className="text-xs text-slate-400 font-mono-num mt-0.5">
@@ -191,17 +212,17 @@ export function LeaderboardView() {
                     </div>
                   </div>
 
-                  <div className="font-mono-num text-xl font-bold text-blue-300">
+                  <div className="font-mono-num text-xl sm:text-2xl font-bold text-cyan-300">
                     {formatPrimaryMetric(entry)}
                   </div>
 
-                  <div className="w-full pt-2 border-t border-slate-800/80 flex items-center justify-center gap-4 text-xs text-slate-400 font-mono-num">
+                  <div className="w-full pt-3 border-t border-white/[0.08] flex items-center justify-center gap-4 text-xs text-slate-400 font-mono-num">
                     <span className="flex items-center gap-1">
                       <Target className="w-3.5 h-3.5 text-emerald-400" />
                       {entry.accuracy}%
                     </span>
                     <span className="flex items-center gap-1">
-                      <Zap className="w-3.5 h-3.5 text-blue-400" />
+                      <Zap className="w-3.5 h-3.5 text-cyan-400" />
                       {entry.gamesPlayed}G
                     </span>
                   </div>
@@ -212,15 +233,15 @@ export function LeaderboardView() {
 
           {/* Remaining Standings */}
           {restList.length > 0 && (
-            <div className="rounded-2xl bg-[#0D1323] border border-slate-800 divide-y divide-slate-800/80">
+            <div className="glass-panel rounded-3xl divide-y divide-white/[0.06] overflow-hidden">
               {restList.map((entry, idx) => {
                 const pos = idx + 4;
                 const isMe = entry.uid === profile?.uid;
                 return (
                   <div
                     key={entry.id}
-                    className={`flex items-center justify-between gap-3 px-4 py-3.5 ${
-                      isMe ? 'bg-blue-500/8' : ''
+                    className={`flex items-center justify-between gap-3 px-4 sm:px-5 py-3.5 transition-colors ${
+                      isMe ? 'bg-cyan-500/12' : 'hover:bg-white/[0.02]'
                     }`}
                   >
                     <div className="flex items-center gap-3 min-w-0">
@@ -231,7 +252,7 @@ export function LeaderboardView() {
                         src={entry.avatarUrl}
                         alt={entry.displayName}
                         referrerPolicy="no-referrer"
-                        className="w-10 h-10 rounded-xl object-cover shrink-0"
+                        className="w-10 h-10 rounded-xl object-cover border border-white/10 shrink-0"
                       />
                       <div className="min-w-0">
                         <div className="text-sm font-semibold text-white truncate">
@@ -243,7 +264,7 @@ export function LeaderboardView() {
                       </div>
                     </div>
 
-                    <div className="font-mono-num text-sm font-bold text-blue-300 shrink-0 flex items-center gap-1.5">
+                    <div className="font-mono-num text-sm font-bold text-cyan-300 shrink-0 flex items-center gap-1.5">
                       <Trophy className="w-3.5 h-3.5 text-slate-500 hidden sm:inline" />
                       <span>{formatPrimaryMetric(entry)}</span>
                     </div>

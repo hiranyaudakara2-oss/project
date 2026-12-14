@@ -1,6 +1,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import {
   onAuthStateChanged,
+  signInAnonymously,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
   type User,
@@ -15,20 +17,23 @@ import {
 import {
   auth,
   db,
-  getAuthHeaders,
   googleProvider,
   handleFirestoreError,
   OperationType,
 } from '../lib/firebase';
 import { arenaAudio } from '../lib/audio';
+import { GAMING_AVATARS, getMonthlyResetKey, getWeeklyResetKey } from '../lib/progression';
 import type { AppSettings, UserPrivate, UserPublic } from '../types/arena';
+
+const OWNER_ADMIN_EMAIL = 'hiranyaudakara2@gmail.com';
 
 const DEFAULT_APP_SETTINGS: AppSettings = {
   maintenanceMode: false,
-  maintenanceMessage: 'TECH QUIZ ARENA is undergoing scheduled maintenance. Please check back shortly.',
-  currentVersion: '1.0.0',
-  latestVersion: '1.0.0',
-  releaseNotes: 'Initial Arena release.',
+  maintenanceMessage:
+    'TECH QUIZ ARENA is undergoing scheduled maintenance. Please check back shortly.',
+  currentVersion: '1.1.0',
+  latestVersion: '1.1.0',
+  releaseNotes: 'Real-time Firestore Multiplayer, Cloud Admin Auth, and PWA Native Shell.',
   updateAnnouncement: '',
   dailyChallengeTitle: 'Daily Tech Sprint',
   dailyChallengeSubjectId: '',
@@ -42,10 +47,13 @@ interface AuthContextValue {
   profile: UserPublic | null;
   privateProfile: UserPrivate | null;
   isAdmin: boolean;
+  isGuestSession: boolean;
   appSettings: AppSettings;
   authError: string | null;
   loginWithGoogle: () => Promise<void>;
+  loginWithEmail: (email: string, password: string) => Promise<void>;
   enterAsGuest: (nickname: string) => Promise<void>;
+  updateLocalProfile: (nextProfile: UserPublic) => void;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
   syncLeaderboardSnapshot: (nextProfile: UserPublic) => Promise<void>;
@@ -64,7 +72,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [authError, setAuthError] = useState<string | null>(null);
   const [guestMode, setGuestMode] = useState(false);
 
-  // Listen to global app settings in real time (Maintenance mode, Version, Daily Challenge)
+  // Real-time listener for global app settings (Maintenance mode, Version, Daily Challenge)
   useEffect(() => {
     const settingsRef = doc(db, 'appSettings', 'global');
     const unsub = onSnapshot(
@@ -78,38 +86,73 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
       },
       () => {
-        // Ignore if uninitialized before first admin seed
+        // Fallback to defaults if uninitialized before first admin seed
       }
     );
     return unsub;
   }, []);
 
-  const loadPrivateAndAdmin = useCallback(async (user: User) => {
+  const verifyAdminInCloud = useCallback(async (user: User): Promise<boolean> => {
     try {
-      const privSnap = await getDoc(doc(db, 'users', user.uid, 'private', 'info'));
-      if (privSnap.exists()) {
-        setPrivateProfile(privSnap.data() as UserPrivate);
-      } else {
-        setPrivateProfile(null);
+      const adminDocRef = doc(db, 'admins', user.uid);
+      const adminSnap = await getDoc(adminDocRef);
+      if (adminSnap.exists() && adminSnap.data()?.role === 'admin') {
+        setIsAdmin(true);
+        return true;
       }
-    } catch {
-      setPrivateProfile(null);
-    }
 
-    try {
       const email = (user.email || '').toLowerCase().trim();
-      const ADMIN_EMAIL = 'hiranyaudakara2@gmail.com';
-      setIsAdmin(user.emailVerified === true && email === ADMIN_EMAIL);
-    } catch {
+      if (user.emailVerified === true && email === OWNER_ADMIN_EMAIL) {
+        setIsAdmin(true);
+        // Auto-register verified owner in cloud `admins` collection
+        await setDoc(
+          adminDocRef,
+          {
+            uid: user.uid,
+            email,
+            displayName: user.displayName || 'Arena Owner',
+            role: 'admin',
+            createdAt: serverTimestamp(),
+          },
+          { merge: true }
+        ).catch(() => {});
+        return true;
+      }
+
       setIsAdmin(false);
+      return false;
+    } catch {
+      const email = (user.email || '').toLowerCase().trim();
+      const fallbackOwner = user.emailVerified === true && email === OWNER_ADMIN_EMAIL;
+      setIsAdmin(fallbackOwner);
+      return fallbackOwner;
     }
   }, []);
 
+  const loadPrivateAndAdmin = useCallback(
+    async (user: User) => {
+      try {
+        const privSnap = await getDoc(doc(db, 'users', user.uid, 'private', 'info'));
+        if (privSnap.exists()) {
+          setPrivateProfile(privSnap.data() as UserPrivate);
+        } else {
+          setPrivateProfile(null);
+        }
+      } catch {
+        setPrivateProfile(null);
+      }
+
+      await verifyAdminInCloud(user);
+    },
+    [verifyAdminInCloud]
+  );
+
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (user) => {
-      if (guestMode) return; // Keep guest session if active
+      if (guestMode && !user) return;
       setFirebaseUser(user);
       setAuthError(null);
+
       if (!user) {
         setProfile(null);
         setPrivateProfile(null);
@@ -119,6 +162,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
+      // If anonymous auth restored on reload, keep guest mode flag synced
+      if (user.isAnonymous) {
+        setGuestMode(true);
+      } else {
+        setGuestMode(false);
+      }
+
       setProfileLoading(true);
       await loadPrivateAndAdmin(user);
       setAuthReady(true);
@@ -126,9 +176,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return unsub;
   }, [guestMode, loadPrivateAndAdmin]);
 
-  // Live listener on current user's public profile when signed in
+  // Real-time listener on current user's public profile when signed in with persistent account
   useEffect(() => {
-    if (!authReady || !firebaseUser || guestMode) return;
+    if (!authReady || !firebaseUser) return;
     const uid = firebaseUser.uid;
     const userRef = doc(db, 'users', uid);
 
@@ -139,30 +189,33 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           const data = snap.data() as UserPublic;
           setProfile(data);
           arenaAudio.setPreferences(data.soundEnabled, data.musicEnabled);
-        } else {
+        } else if (!firebaseUser.isAnonymous) {
           setProfile(null);
         }
         setProfileLoading(false);
       },
       (err) => {
         setProfileLoading(false);
-        handleFirestoreError(err, OperationType.GET, `users/${uid}`);
+        if (!firebaseUser.isAnonymous) {
+          handleFirestoreError(err, OperationType.GET, `users/${uid}`);
+        }
       }
     );
 
     return unsub;
-  }, [authReady, firebaseUser, guestMode]);
+  }, [authReady, firebaseUser]);
 
   const refreshProfile = useCallback(async () => {
-    if (!firebaseUser || guestMode) return;
+    if (!firebaseUser || firebaseUser.isAnonymous) return;
     await loadPrivateAndAdmin(firebaseUser);
     const snap = await getDoc(doc(db, 'users', firebaseUser.uid));
     if (snap.exists()) {
       setProfile(snap.data() as UserPublic);
     }
-  }, [firebaseUser, guestMode, loadPrivateAndAdmin]);
+  }, [firebaseUser, loadPrivateAndAdmin]);
 
   const syncLeaderboardSnapshot = useCallback(async (nextProfile: UserPublic) => {
+    if (!auth.currentUser) return;
     try {
       await setDoc(doc(db, 'leaderboard', nextProfile.uid), {
         uid: nextProfile.uid,
@@ -193,51 +246,110 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Google Sign-In failed.';
       setAuthError(msg);
+      throw err;
     }
   }, []);
+
+  const loginWithEmail = useCallback(async (email: string, password: string) => {
+    setAuthError(null);
+    setGuestMode(false);
+    try {
+      const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+      await verifyAdminInCloud(cred.user);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Email/Password sign-in failed.';
+      setAuthError(msg);
+      throw err;
+    }
+  }, [verifyAdminInCloud]);
 
   const enterAsGuest = useCallback(async (nickname: string) => {
     setAuthError(null);
     setGuestMode(true);
-    const cleanName = nickname.trim() || 'CyberVisitor';
-    const guestUid = `guest_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const guestPlayerId = `G${Math.random().toString(36).toUpperCase().slice(2, 7)}`;
+    const cleanName = nickname.trim().slice(0, 30) || 'CyberVisitor';
+    const guestPlayerId = `G${Math.random().toString(36).toUpperCase().replace(/[^A-Z0-9]/g, 'X').slice(0, 4).padEnd(4, '7')}`;
+    const randomAvatar = GAMING_AVATARS[Math.floor(Math.random() * GAMING_AVATARS.length)].url;
+
+    let activeUid = `guest_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    try {
+      const anonCred = await signInAnonymously(auth);
+      activeUid = anonCred.user.uid;
+    } catch {
+      // Anonymous auth might be disabled in Firebase Console; still allow full guest play
+    }
+
     const guestProfile: UserPublic = {
-      uid: guestUid,
+      uid: activeUid,
       playerId: guestPlayerId,
       displayName: cleanName,
-      avatarUrl: `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(cleanName)}`,
-      xp: 120,
+      avatarUrl: randomAvatar,
+      xp: 0,
       level: 1,
-      rankPoints: 50,
-      weeklyRankPoints: 20,
-      monthlyRankPoints: 50,
+      rankPoints: 0,
+      weeklyRankPoints: 0,
+      monthlyRankPoints: 0,
       weeklyMatchesPlayed: 0,
-      weeklyResetKey: '2026-W50',
-      monthlyResetKey: '2026-12',
-      gamesPlayed: 1,
-      gamesWon: 1,
-      correctAnswers: 8,
-      totalQuestionsAnswered: 10,
-      accuracy: 80,
+      weeklyResetKey: getWeeklyResetKey(),
+      monthlyResetKey: getMonthlyResetKey(),
+      gamesPlayed: 0,
+      gamesWon: 0,
+      correctAnswers: 0,
+      totalQuestionsAnswered: 0,
+      accuracy: 0,
       customWins: 0,
       eventWins: 0,
-      dailyStreak: 1,
+      dailyStreak: 0,
       lastDailyChallengeDate: '',
       soundEnabled: true,
-      musicEnabled: true,
+      musicEnabled: false,
       notificationsEnabled: true,
       isSuspended: false,
     };
+
+    if (auth.currentUser) {
+      try {
+        await setDoc(doc(db, 'users', activeUid), {
+          ...guestProfile,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        await setDoc(doc(db, 'leaderboard', activeUid), {
+          uid: activeUid,
+          playerId: guestPlayerId,
+          displayName: cleanName,
+          avatarUrl: randomAvatar,
+          level: 1,
+          xp: 0,
+          rankPoints: 0,
+          weeklyRankPoints: 0,
+          monthlyRankPoints: 0,
+          accuracy: 0,
+          customWins: 0,
+          eventWins: 0,
+          gamesPlayed: 0,
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // Fallback to in-memory guest profile if Firestore guest creation is blocked
+      }
+    }
+
     setProfile(guestProfile);
     setAuthReady(true);
     setProfileLoading(false);
   }, []);
 
+  const updateLocalProfile = useCallback((nextProfile: UserPublic) => {
+    setProfile(nextProfile);
+  }, []);
+
   const logout = useCallback(async () => {
     arenaAudio.stopAmbientMusic();
     setGuestMode(false);
-    await signOut(auth);
+    setProfile(null);
+    setPrivateProfile(null);
+    setIsAdmin(false);
+    await signOut(auth).catch(() => {});
   }, []);
 
   return (
@@ -249,10 +361,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         profile,
         privateProfile,
         isAdmin,
+        isGuestSession: guestMode || Boolean(firebaseUser?.isAnonymous),
         appSettings,
         authError,
         loginWithGoogle,
+        loginWithEmail,
         enterAsGuest,
+        updateLocalProfile,
         logout,
         refreshProfile,
         syncLeaderboardSnapshot,

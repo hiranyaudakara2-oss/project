@@ -116,6 +116,14 @@ export interface RankedSeason {
   endAt?: Timestamp;
 }
 
+export interface AdminUserRecord {
+  uid: string;
+  email: string;
+  displayName: string;
+  role: 'admin';
+  createdAt?: Timestamp;
+}
+
 export interface CustomRoom {
   id: string;
   roomCode: string;
@@ -130,6 +138,9 @@ export interface CustomRoom {
   playerCount: number;
   status: 'waiting' | 'in_progress' | 'finished';
   questionIds: string[];
+  currentQuestionIndex?: number;
+  questionStartedAt?: number;
+  revealAnswer?: boolean;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }

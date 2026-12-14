@@ -9,6 +9,7 @@ import {
   XCircle,
   Zap,
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { arenaAudio } from '../lib/audio';
 import {
   startServerMatchSession,
@@ -44,6 +45,7 @@ export function QuizPlayer({
   eventId,
   onExit,
 }: QuizPlayerProps) {
+  const { updateLocalProfile } = useAuth();
   const [matchToken, setMatchToken] = useState<string | null>(null);
   const [initError, setInitError] = useState<string | null>(null);
   const [currentIndex, setCurrentIndex] = useState(0);
@@ -59,7 +61,7 @@ export function QuizPlayer({
 
   useEffect(() => {
     let active = true;
-    startServerMatchSession({ mode, difficulty, questions })
+    startServerMatchSession({ mode, difficulty, questions, uid: profile.uid })
       .then((res) => {
         if (active) {
           setMatchToken(res.matchToken);
@@ -74,7 +76,7 @@ export function QuizPlayer({
     return () => {
       active = false;
     };
-  }, [mode, difficulty, questions]);
+  }, [mode, difficulty, questions, profile.uid]);
 
   const finishMatch = useCallback(
     async (finalAnswers: number[]) => {
@@ -93,6 +95,7 @@ export function QuizPlayer({
           difficulty,
           isDailyChallenge,
           eventId,
+          onGuestProfileUpdate: updateLocalProfile,
         });
         arenaAudio.playVictory();
         setReport(res);
@@ -113,6 +116,7 @@ export function QuizPlayer({
       difficulty,
       isDailyChallenge,
       eventId,
+      updateLocalProfile,
     ]
   );
 
@@ -139,7 +143,7 @@ export function QuizPlayer({
       setAnswers(nextAns);
       arenaAudio.playWrong();
       setSelectedNow(-1);
-      const t = window.setTimeout(() => advanceNext(nextAns), 900);
+      const t = window.setTimeout(() => advanceNext(nextAns), 1400);
       return () => window.clearTimeout(t);
     }
 
@@ -166,18 +170,18 @@ export function QuizPlayer({
 
     window.setTimeout(() => {
       advanceNext(nextAns);
-    }, 1050);
+    }, mode === 'normal' && q.explanation ? 1650 : 1050);
   };
 
   if (initError) {
     return (
-      <div className="max-w-xl mx-auto rounded-2xl bg-[#0D1323] border border-rose-500/30 p-6 text-center space-y-4">
+      <div className="max-w-xl mx-auto glass-panel rounded-3xl border-rose-500/35 p-6 text-center space-y-4">
         <h2 className="font-display text-xl font-bold text-white">Match Error</h2>
         <p className="text-sm text-rose-300">{initError}</p>
         <button
           type="button"
           onClick={onExit}
-          className="rounded-xl bg-slate-800 hover:bg-slate-700 px-5 py-2.5 text-sm font-semibold text-white min-h-[44px]"
+          className="rounded-xl glass-inset hover:border-white/20 px-5 py-2.5 text-sm font-semibold text-white min-h-[44px] cursor-pointer"
         >
           Back to Modes
         </button>
@@ -187,9 +191,9 @@ export function QuizPlayer({
 
   if (!matchToken) {
     return (
-      <div className="max-w-xl mx-auto rounded-2xl bg-[#0D1323] border border-slate-800 p-8 text-center space-y-3">
-        <div className="mx-auto w-8 h-8 rounded-full border-2 border-blue-500 border-t-transparent animate-spin" />
-        <p className="text-sm text-slate-300">Securing verified match session...</p>
+      <div className="max-w-xl mx-auto glass-panel-accent rounded-3xl p-8 text-center space-y-3">
+        <div className="mx-auto w-8 h-8 rounded-full border-2 border-cyan-400 border-t-transparent animate-spin" />
+        <p className="text-sm text-slate-300">Initializing verified match...</p>
       </div>
     );
   }
@@ -201,42 +205,41 @@ export function QuizPlayer({
         animate={{ opacity: 1, y: 0 }}
         className="max-w-3xl mx-auto space-y-6"
       >
-        {/* Performance Summary */}
-        <div className="rounded-2xl bg-[#0D1323] border border-slate-800 p-6 sm:p-8 text-center space-y-5">
-          <div className="mx-auto w-14 h-14 rounded-2xl bg-blue-500/15 border border-blue-500/30 flex items-center justify-center text-blue-400">
+        <div className="glass-panel-accent rounded-3xl p-6 sm:p-8 text-center space-y-5">
+          <div className="mx-auto w-14 h-14 rounded-2xl bg-cyan-500/15 border border-cyan-400/35 flex items-center justify-center text-cyan-400 shadow-[0_0_24px_rgba(6,182,212,0.22)]">
             <Trophy className="w-7 h-7" />
           </div>
           <div>
             <div className="text-xs text-slate-400 uppercase tracking-wider">{title}</div>
-            <h2 className="font-display text-2xl sm:text-3xl font-bold text-white mt-1">
+            <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-white mt-1">
               Match Complete
             </h2>
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-left">
-            <div className="rounded-xl bg-[#090E1B] border border-slate-800 p-4">
+            <div className="glass-inset rounded-2xl p-4">
               <div className="text-xs text-slate-400">Score</div>
               <div className="font-mono-num text-2xl font-bold text-white mt-1">
                 {report.score}/{report.totalQuestions}
               </div>
             </div>
-            <div className="rounded-xl bg-[#090E1B] border border-slate-800 p-4">
+            <div className="glass-inset rounded-2xl p-4">
               <div className="text-xs text-slate-400">Accuracy</div>
               <div className="font-mono-num text-2xl font-bold text-emerald-400 mt-1">
                 {report.accuracy}%
               </div>
             </div>
-            <div className="rounded-xl bg-[#090E1B] border border-slate-800 p-4">
+            <div className="glass-inset rounded-2xl p-4">
               <div className="text-xs text-slate-400">XP Earned</div>
-              <div className="font-mono-num text-2xl font-bold text-blue-400 mt-1">
+              <div className="font-mono-num text-2xl font-bold text-cyan-400 mt-1">
                 +{report.xpEarned}
               </div>
             </div>
-            <div className="rounded-xl bg-[#090E1B] border border-slate-800 p-4">
+            <div className="glass-inset rounded-2xl p-4">
               <div className="text-xs text-slate-400">
                 {mode === 'ranked' ? 'Rank Points' : 'Time'}
               </div>
-              <div className="font-mono-num text-2xl font-bold text-violet-400 mt-1">
+              <div className="font-mono-num text-2xl font-bold text-blue-400 mt-1">
                 {mode === 'ranked' ? `+${report.rankPointsEarned}` : `${report.timeSpentSec}s`}
               </div>
             </div>
@@ -246,28 +249,24 @@ export function QuizPlayer({
             <button
               type="button"
               onClick={onExit}
-              className="inline-flex items-center gap-2 rounded-xl bg-blue-600 hover:bg-blue-500 px-6 py-3 text-sm font-semibold text-white min-h-[46px] cursor-pointer"
+              className="inline-flex items-center gap-2 rounded-xl btn-arena-primary px-6 py-3 text-sm font-semibold text-white min-h-[48px] cursor-pointer"
             >
               <RotateCcw className="w-4 h-4" />
-              Return to Game Modes
+              <span>Return to Game Modes</span>
             </button>
           </div>
         </div>
 
-        {/* Question-by-Question Review */}
-        <div className="rounded-2xl bg-[#0D1323] border border-slate-800 p-5 sm:p-6 space-y-4">
+        <div className="glass-panel rounded-3xl p-5 sm:p-6 space-y-4">
           <h3 className="font-display text-lg font-bold text-white">Answer Breakdown</h3>
-          <div className="space-y-3">
+          <div className="divide-y divide-white/[0.06]">
             {questions.map((q, i) => {
               const userPick = answers[i];
               const correct = userPick === q.correctIndex;
               return (
-                <div
-                  key={q.id}
-                  className="rounded-xl bg-[#090E1B] border border-slate-800/90 p-4 space-y-2"
-                >
+                <div key={q.id} className="py-4 first:pt-0 last:pb-0 space-y-2">
                   <div className="flex items-start justify-between gap-3">
-                    <span className="text-sm font-medium text-slate-100">
+                    <span className="text-sm font-semibold text-slate-100">
                       {i + 1}. {q.questionText}
                     </span>
                     {correct ? (
@@ -291,9 +290,7 @@ export function QuizPlayer({
                     )}
                   </div>
                   {q.explanation && (
-                    <p className="text-xs text-slate-400 pt-1 border-t border-slate-800/70">
-                      {q.explanation}
-                    </p>
+                    <p className="text-xs text-slate-400 leading-relaxed">{q.explanation}</p>
                   )}
                 </div>
               );
@@ -311,22 +308,22 @@ export function QuizPlayer({
   return (
     <div className="max-w-3xl mx-auto space-y-5">
       {/* Top Match HUD */}
-      <div className="rounded-2xl bg-[#0D1323] border border-slate-800 p-4 sm:p-5 space-y-3">
+      <div className="glass-panel-accent rounded-3xl p-4 sm:p-5 space-y-3.5">
         <div className="flex items-center justify-between gap-4">
           <div className="min-w-0">
             <div className="text-xs text-slate-400 truncate">
               {title} · {difficulty.toUpperCase()}
             </div>
-            <div className="font-mono-num text-sm font-bold text-white">
+            <div className="font-mono-num text-sm sm:text-base font-bold text-white mt-0.5">
               Question {currentIndex + 1} of {questions.length}
             </div>
           </div>
 
           <div
-            className={`flex items-center gap-2 font-mono-num text-lg font-bold px-3.5 py-1.5 rounded-xl border ${
+            className={`flex items-center gap-2 font-mono-num text-lg font-bold px-3.5 py-1.5 rounded-xl border transition-colors ${
               timeLeft <= 5
-                ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
-                : 'bg-[#090E1B] border-slate-800 text-blue-300'
+                ? 'bg-rose-500/15 border-rose-500/45 text-rose-300'
+                : 'glass-inset border-cyan-400/30 text-cyan-300'
             }`}
           >
             <Clock className="w-4 h-4" />
@@ -334,18 +331,17 @@ export function QuizPlayer({
           </div>
         </div>
 
-        {/* Question Progress & Timer Bar */}
         <div className="space-y-1.5">
-          <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+          <div className="h-1.5 w-full rounded-full glass-inset overflow-hidden">
             <div
-              className="h-full bg-blue-500 transition-[width] duration-300"
+              className="h-full bg-gradient-to-r from-blue-500 to-cyan-400 transition-[width] duration-300"
               style={{ width: `${progressPct}%` }}
             />
           </div>
-          <div className="h-1 w-full rounded-full bg-slate-900 overflow-hidden">
+          <div className="h-1 w-full rounded-full bg-slate-900/90 overflow-hidden">
             <div
               className={`h-full transition-[width] duration-500 ${
-                timeLeft <= 5 ? 'bg-rose-500' : 'bg-violet-500'
+                timeLeft <= 5 ? 'bg-rose-500' : 'bg-cyan-400'
               }`}
               style={{ width: `${timerPct}%` }}
             />
@@ -359,11 +355,11 @@ export function QuizPlayer({
         initial={{ opacity: 0, y: 8 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.2 }}
-        className="rounded-2xl bg-[#0D1323] border border-slate-800 p-5 sm:p-7 space-y-5"
+        className="glass-panel-accent rounded-3xl p-5 sm:p-7 space-y-5"
       >
         <div className="flex items-center justify-between text-xs text-slate-400">
-          <span>{q.subjectName}</span>
-          <span className="inline-flex items-center gap-1 text-blue-300 font-mono-num">
+          <span className="font-medium text-slate-300">{q.subjectName}</span>
+          <span className="inline-flex items-center gap-1 text-cyan-300 font-mono-num font-semibold">
             <Zap className="w-3.5 h-3.5" />+{q.xpValue} XP
           </span>
         </div>
@@ -373,7 +369,7 @@ export function QuizPlayer({
         </h2>
 
         {q.imageUrl && (
-          <div className="rounded-xl overflow-hidden border border-slate-800 bg-[#090E1B] max-h-60 flex items-center justify-center">
+          <div className="rounded-2xl overflow-hidden glass-inset max-h-60 flex items-center justify-center">
             {!imgFailed ? (
               <img
                 src={q.imageUrl}
@@ -396,16 +392,15 @@ export function QuizPlayer({
             const isPicked = selectedNow === idx;
             const isCorrect = idx === q.correctIndex;
             let stateClasses =
-              'bg-[#090E1B] border-slate-800 hover:border-blue-500/60 hover:bg-blue-500/5 text-slate-100';
+              'glass-inset hover:border-cyan-400/55 hover:bg-cyan-500/[0.06] text-slate-100';
 
             if (selectedNow !== null) {
               if (isCorrect) {
-                stateClasses =
-                  'bg-emerald-500/15 border-emerald-500 text-emerald-200';
+                stateClasses = 'bg-emerald-500/15 border-emerald-400 text-emerald-100';
               } else if (isPicked) {
-                stateClasses = 'bg-rose-500/15 border-rose-500 text-rose-200';
+                stateClasses = 'bg-rose-500/15 border-rose-400 text-rose-100';
               } else {
-                stateClasses = 'bg-[#090E1B] border-slate-800/60 text-slate-500';
+                stateClasses = 'glass-inset opacity-45 text-slate-500';
               }
             }
 
@@ -415,20 +410,34 @@ export function QuizPlayer({
                 type="button"
                 disabled={selectedNow !== null || submitting}
                 onClick={() => handleSelectOption(idx)}
-                className={`min-h-[56px] w-full text-left rounded-xl border px-4 py-3.5 text-sm font-medium transition-all flex items-center gap-3 cursor-pointer disabled:cursor-default ${stateClasses}`}
+                className={`min-h-[58px] w-full text-left rounded-2xl border px-4 py-3.5 text-sm font-medium transition-all active:scale-[0.99] flex items-center gap-3 cursor-pointer disabled:cursor-default ${stateClasses}`}
               >
-                <span className="font-mono-num text-xs font-bold w-7 h-7 rounded-lg bg-slate-800/90 flex items-center justify-center shrink-0">
+                <span className="font-mono-num text-xs font-bold w-8 h-8 rounded-xl bg-white/[0.06] border border-white/[0.08] flex items-center justify-center shrink-0">
                   {String.fromCharCode(65 + idx)}
                 </span>
-                <span className="flex-1">{opt}</span>
+                <span className="flex-1 leading-snug">{opt}</span>
+                {selectedNow !== null && isCorrect && (
+                  <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
+                )}
+                {selectedNow !== null && isPicked && !isCorrect && (
+                  <XCircle className="w-5 h-5 text-rose-400 shrink-0" />
+                )}
               </button>
             );
           })}
         </div>
 
+        {/* Instant answer validation + explanation */}
+        {selectedNow !== null && q.explanation && (
+          <div className="rounded-2xl bg-cyan-500/10 border border-cyan-400/30 px-4 py-3.5 text-xs text-cyan-100 leading-relaxed">
+            <strong className="text-cyan-300">Explanation: </strong>
+            {q.explanation}
+          </div>
+        )}
+
         {submitting && (
-          <div className="text-center text-xs text-blue-300 pt-2">
-            Verifying score with Arena server...
+          <div className="text-center text-xs text-cyan-300 pt-2">
+            Syncing verified score to leaderboard...
           </div>
         )}
       </motion.div>

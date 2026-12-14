@@ -1,17 +1,21 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
   ArrowLeft,
   Bell,
   CalendarClock,
   CheckCircle2,
+  Crown,
   Database,
   Edit3,
   FileText,
+  KeyRound,
   Layers,
   Monitor,
   Plus,
   Search,
   ShieldAlert,
+  ShieldCheck,
   Tag,
   Trash2,
   Upload,
@@ -26,6 +30,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   orderBy,
   query,
   serverTimestamp,
@@ -35,16 +40,21 @@ import {
   where,
 } from 'firebase/firestore';
 import { useAuth } from '../context/AuthContext';
-import { db, getAuthHeaders, handleFirestoreError, OperationType } from '../lib/firebase';
+import { useIsDesktopDevice } from '../lib/device';
+import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { uploadImageToImgBB } from '../lib/imgbb';
 import { seedStarterArenaContent } from '../lib/seedStarterData';
 import type {
   AdminLog,
+  AdminUserRecord,
   ArenaEvent,
   ArenaNotification,
+  CustomRoom,
   Difficulty,
   EventParticipant,
   NormalMatch,
   Question,
+  RankedSeason,
   Subject,
   UserPrivate,
   UserPublic,
@@ -54,6 +64,7 @@ type AdminTab =
   | 'maintenance'
   | 'quiz'
   | 'events'
+  | 'ranked'
   | 'notifications'
   | 'version'
   | 'players'
@@ -63,41 +74,36 @@ interface AdminDashboardProps {
   onExit: () => void;
 }
 
-function useIsDesktopDevice(): boolean {
-  const [isDesktop, setIsDesktop] = useState(() => {
-    if (typeof window === 'undefined') return true;
-    const ua = window.navigator.userAgent.toLowerCase();
-    const isMobileUa = /android|iphone|ipad|ipod|mobile|tablet|blackberry|opera mini|iemobile/.test(ua);
-    return !isMobileUa && window.innerWidth >= 1024;
-  });
-
-  useEffect(() => {
-    const check = () => {
-      const ua = window.navigator.userAgent.toLowerCase();
-      const isMobileUa = /android|iphone|ipad|ipod|mobile|tablet|blackberry|opera mini|iemobile/.test(ua);
-      setIsDesktop(!isMobileUa && window.innerWidth >= 1024);
-    };
-    window.addEventListener('resize', check);
-    return () => window.removeEventListener('resize', check);
-  }, []);
-
-  return isDesktop;
-}
-
 export function AdminDashboard({ onExit }: AdminDashboardProps) {
-  const { firebaseUser, isAdmin, appSettings } = useAuth();
+  const {
+    firebaseUser,
+    isAdmin,
+    appSettings,
+    authError,
+    loginWithGoogle,
+    loginWithEmail,
+    logout,
+  } = useAuth();
   const isDesktop = useIsDesktopDevice();
-  const [serverVerifiedAdmin, setServerVerifiedAdmin] = useState<boolean | null>(null);
+
   const [tab, setTab] = useState<AdminTab>('maintenance');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Collections
+  // Email/Password Cloud Admin Login states
+  const [adminEmail, setAdminEmail] = useState('');
+  const [adminPassword, setAdminPassword] = useState('');
+  const [loggingIn, setLoggingIn] = useState(false);
+
+  // Live collections via onSnapshot
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [questions, setQuestions] = useState<Question[]>([]);
   const [events, setEvents] = useState<ArenaEvent[]>([]);
+  const [seasons, setSeasons] = useState<RankedSeason[]>([]);
+  const [liveRooms, setLiveRooms] = useState<CustomRoom[]>([]);
   const [notifications, setNotifications] = useState<ArenaNotification[]>([]);
   const [players, setPlayers] = useState<UserPublic[]>([]);
+  const [cloudAdmins, setCloudAdmins] = useState<AdminUserRecord[]>([]);
   const [logs, setLogs] = useState<AdminLog[]>([]);
 
   // Maintenance & Version states
@@ -109,6 +115,11 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
   const [latVer, setLatVer] = useState(appSettings.latestVersion);
   const [relNotes, setRelNotes] = useState(appSettings.releaseNotes);
   const [updAnnouncement, setUpdAnnouncement] = useState(appSettings.updateAnnouncement);
+
+  // Cloud Admin Grant Form
+  const [newAdminUid, setNewAdminUid] = useState('');
+  const [newAdminEmail, setNewAdminEmail] = useState('');
+  const [newAdminName, setNewAdminName] = useState('');
 
   // Subject form
   const [editingSubjId, setEditingSubjId] = useState<string | null>(null);
@@ -150,6 +161,12 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
     participants: EventParticipant[];
   } | null>(null);
 
+  // Ranked Season form
+  const [seasonTitle, setSeasonTitle] = useState('Season 2: Cyber Vanguard');
+  const [seasonKey, setSeasonKey] = useState('S2-2026');
+  const [seasonReward, setSeasonReward] = useState('Top 3 earn Grandmaster Badge & 500 Bonus RP');
+  const [seasonActive, setSeasonActive] = useState(true);
+
   // Notification form
   const [notifTitle, setNotifTitle] = useState('');
   const [notifMsg, setNotifMsg] = useState('');
@@ -170,27 +187,6 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
 
   const [uploadingImage, setUploadingImage] = useState(false);
 
-  // Server-side Admin Verification Gate (Client-side direct verification for Netlify static deployment)
-  useEffect(() => {
-    let active = true;
-    const verify = async () => {
-      try {
-        const email = (firebaseUser?.email || '').toLowerCase().trim();
-        const ADMIN_EMAIL = 'hiranyaudakara2@gmail.com';
-        const isAuthedAdmin = Boolean(
-          firebaseUser && firebaseUser.emailVerified && email === ADMIN_EMAIL
-        );
-        if (active) setServerVerifiedAdmin(isAuthedAdmin);
-      } catch {
-        if (active) setServerVerifiedAdmin(false);
-      }
-    };
-    void verify();
-    return () => {
-      active = false;
-    };
-  }, [firebaseUser]);
-
   // Keep form state synced with live appSettings
   useEffect(() => {
     setMaintMode(appSettings.maintenanceMode);
@@ -203,37 +199,102 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
     setUpdAnnouncement(appSettings.updateAnnouncement);
   }, [appSettings]);
 
-  const loadAllAdminData = async () => {
-    if (!serverVerifiedAdmin) return;
-    try {
-      const [sSnap, qSnap, eSnap, nSnap, pSnap, lSnap] = await Promise.all([
-        getDocs(query(collection(db, 'subjects'), limit(50))),
-        getDocs(query(collection(db, 'questions'), limit(200))),
-        getDocs(query(collection(db, 'events'), limit(50))),
-        getDocs(query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(50))),
-        getDocs(query(collection(db, 'users'), limit(100))),
-        getDocs(query(collection(db, 'adminLogs'), orderBy('createdAt', 'desc'), limit(50))),
-      ]);
-
-      const subjList = sSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Subject, 'id'>) }));
-      setSubjects(subjList);
-      if (!qSubjId && subjList.length > 0) setQSubjId(subjList[0].id);
-
-      setQuestions(qSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Question, 'id'>) })));
-      setEvents(eSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ArenaEvent, 'id'>) })));
-      setNotifications(nSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ArenaNotification, 'id'>) })));
-      setPlayers(pSnap.docs.map((d) => d.data() as UserPublic));
-      setLogs(lSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AdminLog, 'id'>) })));
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to load admin data.');
-    }
-  };
-
+  // Real-time onSnapshot listeners across Admin collections
   useEffect(() => {
-    if (serverVerifiedAdmin && isDesktop) {
-      void loadAllAdminData();
-    }
-  }, [serverVerifiedAdmin, isDesktop]);
+    if (!isAdmin || !isDesktop) return;
+
+    const unsubSubj = onSnapshot(
+      query(collection(db, 'subjects'), limit(50)),
+      (snap) => {
+        const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Subject, 'id'>) }));
+        setSubjects(list);
+        if (!qSubjId && list.length > 0) setQSubjId(list[0].id);
+      },
+      () => {}
+    );
+
+    const unsubQ = onSnapshot(
+      query(collection(db, 'questions'), limit(250)),
+      (snap) => {
+        setQuestions(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Question, 'id'>) })));
+      },
+      () => {}
+    );
+
+    const unsubEvents = onSnapshot(
+      query(collection(db, 'events'), limit(50)),
+      (snap) => {
+        setEvents(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ArenaEvent, 'id'>) })));
+      },
+      () => {}
+    );
+
+    const unsubSeasons = onSnapshot(
+      query(collection(db, 'rankedSeasons'), limit(20)),
+      (snap) => {
+        setSeasons(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RankedSeason, 'id'>) })));
+      },
+      () => {}
+    );
+
+    const unsubRooms = onSnapshot(
+      query(collection(db, 'customRooms'), limit(40)),
+      (snap) => {
+        setLiveRooms(
+          snap.docs
+            .map((d) => ({ id: d.id, ...(d.data() as Omit<CustomRoom, 'id'>) }))
+            .sort((a, b) => (b.updatedAt?.toMillis() || 0) - (a.updatedAt?.toMillis() || 0))
+        );
+      },
+      () => {}
+    );
+
+    const unsubNotifs = onSnapshot(
+      query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(50)),
+      (snap) => {
+        setNotifications(
+          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ArenaNotification, 'id'>) }))
+        );
+      },
+      () => {}
+    );
+
+    const unsubPlayers = onSnapshot(
+      query(collection(db, 'users'), limit(120)),
+      (snap) => {
+        setPlayers(snap.docs.map((d) => d.data() as UserPublic));
+      },
+      () => {}
+    );
+
+    const unsubAdmins = onSnapshot(
+      query(collection(db, 'admins'), limit(30)),
+      (snap) => {
+        setCloudAdmins(snap.docs.map((d) => d.data() as AdminUserRecord));
+      },
+      () => {}
+    );
+
+    const unsubLogs = onSnapshot(
+      query(collection(db, 'adminLogs'), orderBy('createdAt', 'desc'), limit(60)),
+      (snap) => {
+        setLogs(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AdminLog, 'id'>) })));
+      },
+      () => {}
+    );
+
+    return () => {
+      unsubSubj();
+      unsubQ();
+      unsubEvents();
+      unsubSeasons();
+      unsubRooms();
+      unsubNotifs();
+      unsubPlayers();
+      unsubAdmins();
+      unsubLogs();
+    };
+  }, [isAdmin, isDesktop, qSubjId]);
 
   const writeAuditLog = async (action: string, targetId: string, details: string) => {
     if (!firebaseUser) return;
@@ -244,48 +305,19 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
       targetId: targetId || 'global',
       details: details.slice(0, 400),
       createdAt: serverTimestamp(),
-    });
+    }).catch(() => {});
   };
 
   const handleImgBBUpload = async (file: File, onUrl: (url: string) => void) => {
     setErrorMsg(null);
     setStatusMsg(null);
-    if (file.size > 4_500_000) {
-      setErrorMsg('Image file must be under 4.5MB.');
-      return;
-    }
     setUploadingImage(true);
     try {
-      const base64 = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ''));
-        reader.onerror = () => reject(new Error('Failed to read image file.'));
-        reader.readAsDataURL(file);
-      });
-
-      // Try public ImgBB API or fall back to dataURL for pure static hosting
-      const formData = new FormData();
-      formData.append('image', base64.split(',')[1] || base64);
-      
-      const res = await fetch('https://api.imgbb.com/1/upload?key=81c5f8bc2100878e38515c02b28cf9ea', {
-        method: 'POST',
-        body: formData,
-      }).catch(() => null);
-
-      if (res && res.ok) {
-        const json = (await res.json()) as { data?: { url?: string } };
-        if (json?.data?.url) {
-          onUrl(json.data.url);
-          setStatusMsg('Image uploaded successfully.');
-          return;
-        }
-      }
-
-      // Fallback to base64 dataURL if ImgBB network call fails or key is invalid
-      onUrl(base64);
-      setStatusMsg('Image stored locally (Static fallback).');
+      const displayUrl = await uploadImageToImgBB(file, { maxDimension: 1280, quality: 0.84 });
+      onUrl(displayUrl);
+      setStatusMsg('Image compressed & uploaded to ImgBB successfully.');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Upload error.');
+      setErrorMsg(err instanceof Error ? err.message : 'ImgBB upload failed.');
     } finally {
       setUploadingImage(false);
     }
@@ -315,62 +347,146 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
     );
   }, [players, playerSearch]);
 
-  // --- Device Restriction Check ---
+  // --- 1. Strict Device Restriction Check (Desktop / Laptop Only) ---
   if (!isDesktop) {
     return (
-      <div className="min-h-screen bg-[#070B14] text-slate-100 flex items-center justify-center p-6">
-        <div className="w-full max-w-md rounded-2xl bg-[#0D1323] border border-amber-500/40 p-7 text-center space-y-4">
-          <div className="mx-auto w-12 h-12 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400">
+      <div className="min-h-screen arena-backdrop text-slate-100 flex items-center justify-center p-6">
+        <div className="w-full max-w-md glass-panel-accent rounded-3xl p-7 text-center space-y-4">
+          <div className="mx-auto w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-400/35 flex items-center justify-center text-amber-400">
             <Monitor className="w-6 h-6" />
           </div>
           <h1 className="font-display text-lg font-bold text-white tracking-wide">
-            ADMIN PANEL ACCESS IS AVAILABLE ONLY ON DESKTOP DEVICES.
+            Admin Panel is only accessible from a Laptop or Desktop computer
           </h1>
-          <p className="text-xs text-slate-400">
-            Please open TECH QUIZ ARENA on a laptop or desktop screen (1024px+) to manage platform settings.
+          <p className="text-xs text-slate-400 leading-relaxed">
+            For security and full CMS control, please access the Admin Console on a desktop or laptop browser (1024px+ viewport with mouse/trackpad input).
           </p>
           <button
             type="button"
             onClick={onExit}
-            className="w-full min-h-[44px] rounded-xl bg-blue-600 hover:bg-blue-500 text-sm font-semibold text-white cursor-pointer"
+            className="w-full min-h-[46px] rounded-xl btn-arena-primary text-sm font-semibold text-white cursor-pointer"
           >
-            Return to Game
+            Return to Game Home
           </button>
         </div>
       </div>
     );
   }
 
-  // --- Server-Verified Admin Gate ---
-  if (serverVerifiedAdmin === null) {
-    return (
-      <div className="min-h-screen bg-[#070B14] flex items-center justify-center text-sm text-slate-400">
-        Verifying administrator privileges...
-      </div>
-    );
-  }
+  // --- 2. Cross-Device Cloud Admin Authentication Gate ---
+  if (!isAdmin) {
+    const handleEmailLogin = async (e: React.FormEvent) => {
+      e.preventDefault();
+      setErrorMsg(null);
+      setLoggingIn(true);
+      try {
+        await loginWithEmail(adminEmail, adminPassword);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Admin sign-in failed.');
+      } finally {
+        setLoggingIn(false);
+      }
+    };
 
-  if (!serverVerifiedAdmin || !isAdmin) {
     return (
-      <div className="min-h-screen bg-[#070B14] text-slate-100 flex items-center justify-center p-6">
-        <div className="w-full max-w-md rounded-2xl bg-[#0D1323] border border-rose-500/40 p-7 text-center space-y-4">
-          <ShieldAlert className="w-10 h-10 text-rose-400 mx-auto" />
-          <h1 className="font-display text-xl font-bold text-white">Access Denied</h1>
-          <p className="text-xs text-slate-400">
-            This area is restricted strictly to the authorized Arena Administrator account.
-          </p>
+      <div className="min-h-screen arena-backdrop text-slate-100 flex items-center justify-center p-6">
+        <div className="w-full max-w-md glass-panel-accent rounded-3xl p-7 sm:p-8 space-y-5">
+          <div className="text-center space-y-2">
+            <ShieldAlert className="w-10 h-10 text-cyan-400 mx-auto" />
+            <h1 className="font-display text-xl font-bold text-white">Cloud Admin Login</h1>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Sign in from any laptop or desktop using an authorized Firebase Admin account verified against the cloud <span className="font-mono text-cyan-300">admins</span> collection.
+            </p>
+          </div>
+
+          {firebaseUser && !firebaseUser.isAnonymous && (
+            <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 p-3 text-xs text-amber-200 space-y-1">
+              <div>
+                Signed in as <strong>{firebaseUser.email || 'Unknown'}</strong>, which is not yet authorized in <code className="font-mono">admins</code>.
+              </div>
+              <div className="font-mono text-[11px] text-amber-300 break-all">
+                UID: {firebaseUser.uid}
+              </div>
+            </div>
+          )}
+
+          {(errorMsg || authError) && (
+            <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-4 py-3 text-xs text-rose-300">
+              {errorMsg || authError}
+            </div>
+          )}
+
+          <form onSubmit={handleEmailLogin} className="space-y-3">
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Admin Email</label>
+              <input
+                type="email"
+                required
+                value={adminEmail}
+                onChange={(e) => setAdminEmail(e.target.value)}
+                placeholder="admin@example.com"
+                className="w-full rounded-xl bg-[#070B14] border border-slate-800 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-cyan-500"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Password</label>
+              <input
+                type="password"
+                required
+                value={adminPassword}
+                onChange={(e) => setAdminPassword(e.target.value)}
+                placeholder="••••••••"
+                className="w-full rounded-xl bg-[#070B14] border border-slate-800 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-cyan-500"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={loggingIn}
+              className="w-full min-h-[46px] flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 hover:from-blue-500 hover:to-cyan-400 text-sm font-semibold text-white cursor-pointer disabled:opacity-60"
+            >
+              <KeyRound className="w-4 h-4" />
+              {loggingIn ? 'Verifying Cloud Credentials...' : 'Sign In with Email & Password'}
+            </button>
+          </form>
+
+          <div className="relative flex py-1 items-center">
+            <div className="flex-grow border-t border-slate-800" />
+            <span className="flex-shrink mx-3 text-[11px] font-medium text-slate-500 uppercase">or</span>
+            <div className="flex-grow border-t border-slate-800" />
+          </div>
+
           <button
             type="button"
-            onClick={onExit}
-            className="w-full min-h-[44px] rounded-xl bg-slate-800 hover:bg-slate-700 text-sm font-semibold text-white cursor-pointer"
+            onClick={() => void loginWithGoogle()}
+            className="w-full min-h-[46px] rounded-xl bg-white hover:bg-slate-100 text-sm font-semibold text-slate-900 cursor-pointer shadow-lg"
           >
-            Back to Arena
+            Sign In with Google
           </button>
+
+          <div className="flex gap-2">
+            {firebaseUser && (
+              <button
+                type="button"
+                onClick={() => void logout()}
+                className="flex-1 min-h-[42px] rounded-xl border border-slate-700 hover:border-slate-600 text-xs font-semibold text-slate-300 cursor-pointer"
+              >
+                Switch Account
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onExit}
+              className="flex-1 min-h-[42px] rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-white cursor-pointer"
+            >
+              Return to Game Home
+            </button>
+          </div>
         </div>
       </div>
     );
   }
 
+  // --- Handlers ---
   const handleSaveGlobalSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
@@ -393,10 +509,34 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
         'global',
         `Maintenance=${maintMode}, Version=${curVer}`
       );
-      setStatusMsg('Global settings saved and pushed live.');
-      void loadAllAdminData();
+      setStatusMsg('Global settings saved and pushed live to all connected devices.');
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'appSettings/global');
+    }
+  };
+
+  const handleGrantAdmin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setStatusMsg(null);
+    const uid = newAdminUid.trim();
+    const email = newAdminEmail.trim().toLowerCase();
+    if (!uid || !email) return;
+    try {
+      await setDoc(doc(db, 'admins', uid), {
+        uid,
+        email,
+        displayName: newAdminName.trim() || 'Authorized Admin',
+        role: 'admin',
+        createdAt: serverTimestamp(),
+      });
+      await writeAuditLog('GRANT_ADMIN', uid, `Authorized admin ${email}`);
+      setNewAdminUid('');
+      setNewAdminEmail('');
+      setNewAdminName('');
+      setStatusMsg(`Granted Cloud Admin role to ${email}.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to authorize admin UID.');
     }
   };
 
@@ -415,7 +555,6 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
           ? `Seeded ${res.subjectsCreated} subjects and ${res.questionsCreated} questions!`
           : 'Subjects already exist; global settings verified.'
       );
-      void loadAllAdminData();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Seed failed.');
     }
@@ -447,8 +586,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
       setEditingSubjId(null);
       setSubjName('');
       setSubjDesc('');
-      setStatusMsg('Subject saved.');
-      void loadAllAdminData();
+      setStatusMsg('Subject saved & synced.');
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'subjects');
     }
@@ -457,7 +595,6 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
   const handleDeleteSubject = async (id: string) => {
     await deleteDoc(doc(db, 'subjects', id));
     await writeAuditLog('DELETE_SUBJECT', id, 'Deleted subject');
-    void loadAllAdminData();
   };
 
   const handleSaveQuestion = async (e: React.FormEvent) => {
@@ -501,8 +638,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
       setQOptions(['', '', '', '']);
       setQExplanation('');
       setQEventId('');
-      setStatusMsg('Question saved.');
-      void loadAllAdminData();
+      setStatusMsg('Question saved & synced live.');
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'questions');
     }
@@ -511,7 +647,6 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
   const handleDeleteQuestion = async (id: string) => {
     await deleteDoc(doc(db, 'questions', id));
     await writeAuditLog('DELETE_QUESTION', id, 'Deleted question');
-    void loadAllAdminData();
   };
 
   const handleSaveEvent = async (e: React.FormEvent) => {
@@ -549,8 +684,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
     setEvtTitle('');
     setEvtDesc('');
     setEvtBanner('');
-    setStatusMsg('Event saved.');
-    void loadAllAdminData();
+    setStatusMsg('Event tournament saved & synced.');
   };
 
   const handleViewEventParticipants = async (evt: ArenaEvent) => {
@@ -563,6 +697,21 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
         .map((d) => ({ id: d.id, ...(d.data() as Omit<EventParticipant, 'id'>) }))
         .sort((a, b) => b.score - a.score),
     });
+  };
+
+  const handleCreateSeason = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (seasonTitle.trim().length < 2) return;
+    const ref = await addDoc(collection(db, 'rankedSeasons'), {
+      title: seasonTitle.trim().slice(0, 80),
+      seasonKey: seasonKey.trim().slice(0, 20),
+      rewardSummary: seasonReward.trim().slice(0, 240),
+      isActive: seasonActive,
+      startAt: Timestamp.now(),
+      endAt: Timestamp.fromMillis(Date.now() + 86400000 * 30),
+    });
+    await writeAuditLog('CREATE_RANKED_SEASON', ref.id, seasonTitle.trim());
+    setStatusMsg('Ranked Season saved.');
   };
 
   const handleCreateNotification = async (e: React.FormEvent) => {
@@ -583,8 +732,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
     setNotifTitle('');
     setNotifMsg('');
     setNotifImage('');
-    setStatusMsg('Notification published.');
-    void loadAllAdminData();
+    setStatusMsg('Notification published live to all players.');
   };
 
   const handleInspectPlayer = async (pub: UserPublic) => {
@@ -618,20 +766,19 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
     setStatusMsg(
       nextSuspended ? `Suspended ${p.displayName}` : `Restored ${p.displayName}`
     );
-    void loadAllAdminData();
   };
 
   return (
-    <div className="min-h-screen bg-[#070B14] text-slate-100 flex">
+    <div className="min-h-screen arena-backdrop text-slate-100 flex">
       {/* Desktop Admin Sidebar */}
-      <aside className="w-64 shrink-0 bg-[#0B1020] border-r border-slate-800 p-5 flex flex-col justify-between">
+      <aside className="sticky top-0 h-screen w-64 shrink-0 bg-[#070B14]/82 backdrop-blur-2xl border-r border-white/[0.08] p-5 flex flex-col justify-between overflow-y-auto">
         <div className="space-y-6">
           <div>
-            <div className="text-xs font-semibold text-violet-400 uppercase tracking-wider">
-              Admin Console
+            <div className="text-xs font-semibold text-cyan-400 uppercase tracking-wider">
+              Cloud Admin Console
             </div>
-            <div className="font-display text-lg font-bold text-white mt-0.5">
-              TECH QUIZ ARENA
+            <div className="font-display text-lg font-extrabold text-white mt-0.5">
+              TECH QUIZ <span className="text-cyan-400">ARENA</span>
             </div>
             <div className="text-[11px] text-slate-400 truncate mt-0.5">
               {firebaseUser?.email}
@@ -641,9 +788,10 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
           <nav className="space-y-1">
             {(
               [
-                ['maintenance', 'Maintenance & Setup', Wrench],
+                ['maintenance', 'Setup & Admins', Wrench],
                 ['quiz', 'Quiz & Subjects', Layers],
                 ['events', 'Event Tournaments', CalendarClock],
+                ['ranked', 'Rank & Live Rooms', Activity],
                 ['notifications', 'Notifications', Bell],
                 ['version', 'App Version', Tag],
                 ['players', 'Player Management', Users],
@@ -654,10 +802,10 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                 key={id}
                 type="button"
                 onClick={() => setTab(id)}
-                className={`w-full flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors cursor-pointer ${
+                className={`w-full flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-all cursor-pointer ${
                   tab === id
-                    ? 'bg-blue-600 text-white'
-                    : 'text-slate-300 hover:bg-slate-800/70'
+                    ? 'btn-arena-primary text-white'
+                    : 'text-slate-300 hover:bg-white/[0.05] hover:text-white'
                 }`}
               >
                 <Icon className="w-4 h-4 shrink-0" />
@@ -670,7 +818,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
         <button
           type="button"
           onClick={onExit}
-          className="w-full flex items-center justify-center gap-2 rounded-xl border border-slate-700 hover:border-slate-600 py-2.5 text-xs font-semibold text-slate-200 cursor-pointer"
+          className="w-full flex items-center justify-center gap-2 rounded-xl glass-inset hover:border-cyan-400/45 py-2.5 text-xs font-semibold text-slate-200 cursor-pointer shrink-0 mt-4 transition-colors"
         >
           <ArrowLeft className="w-4 h-4" />
           Exit to Player View
@@ -678,7 +826,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
       </aside>
 
       {/* Main Admin Workspace */}
-      <main className="flex-1 p-8 overflow-y-auto max-w-6xl space-y-6">
+      <main className="flex-1 p-8 max-w-6xl space-y-6">
         {statusMsg && (
           <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/40 px-4 py-3 text-xs text-emerald-300 flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4" />
@@ -691,13 +839,13 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
           </div>
         )}
 
-        {/* 1. MAINTENANCE & STARTER SEED */}
+        {/* 1. MAINTENANCE, STARTER SEED & CLOUD ADMINS */}
         {tab === 'maintenance' && (
           <div className="space-y-6">
-            <div className="rounded-2xl bg-[#0D1323] border border-slate-800 p-6 flex items-center justify-between gap-4">
+            <div className="rounded-2xl bg-[#0B1221]/85 backdrop-blur-xl border border-cyan-500/20 p-6 flex items-center justify-between gap-4">
               <div>
                 <h2 className="font-display text-xl font-bold text-white flex items-center gap-2">
-                  <Database className="w-5 h-5 text-blue-400" />
+                  <Database className="w-5 h-5 text-cyan-400" />
                   Starter Tech Question Bank
                 </h2>
                 <p className="text-xs text-slate-400 mt-1">
@@ -707,7 +855,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
               <button
                 type="button"
                 onClick={() => void handleSeedStarter()}
-                className="rounded-xl bg-blue-600 hover:bg-blue-500 px-5 py-2.5 text-xs font-semibold text-white shrink-0 cursor-pointer"
+                className="rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 hover:from-blue-500 hover:to-cyan-400 px-5 py-2.5 text-xs font-semibold text-white shrink-0 cursor-pointer"
               >
                 Seed Starter Content
               </button>
@@ -715,13 +863,13 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
 
             <form
               onSubmit={handleSaveGlobalSettings}
-              className="rounded-2xl bg-[#0D1323] border border-slate-800 p-6 space-y-4"
+              className="rounded-2xl bg-[#0B1221]/85 backdrop-blur-xl border border-cyan-500/20 p-6 space-y-4"
             >
               <h2 className="font-display text-xl font-bold text-white">
                 Global Maintenance Mode &amp; Daily Challenge
               </h2>
 
-              <label className="flex items-center justify-between rounded-xl bg-[#090E1B] border border-slate-800 p-4 cursor-pointer">
+              <label className="flex items-center justify-between rounded-xl bg-[#070B14] border border-slate-800 p-4 cursor-pointer">
                 <div>
                   <div className="text-sm font-semibold text-white">
                     Enable Global Maintenance Mode
@@ -744,7 +892,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                   rows={2}
                   value={maintMsg}
                   onChange={(e) => setMaintMsg(e.target.value)}
-                  className="w-full rounded-xl bg-[#090E1B] border border-slate-800 px-4 py-2.5 text-sm text-white"
+                  className="w-full rounded-xl bg-[#070B14] border border-slate-800 px-4 py-2.5 text-sm text-white"
                 />
               </div>
 
@@ -755,7 +903,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                     type="text"
                     value={dailyTitle}
                     onChange={(e) => setDailyTitle(e.target.value)}
-                    className="w-full rounded-xl bg-[#090E1B] border border-slate-800 px-4 py-2.5 text-sm text-white"
+                    className="w-full rounded-xl bg-[#070B14] border border-slate-800 px-4 py-2.5 text-sm text-white"
                   />
                 </div>
                 <div>
@@ -763,7 +911,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                   <select
                     value={dailySubjectId}
                     onChange={(e) => setDailySubjectId(e.target.value)}
-                    className="w-full rounded-xl bg-[#090E1B] border border-slate-800 px-4 py-2.5 text-sm text-white"
+                    className="w-full rounded-xl bg-[#070B14] border border-slate-800 px-4 py-2.5 text-sm text-white"
                   >
                     <option value="">Any Published Subject</option>
                     {subjects.map((s) => (
@@ -777,22 +925,86 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
 
               <button
                 type="submit"
-                className="rounded-xl bg-blue-600 hover:bg-blue-500 px-6 py-2.5 text-sm font-semibold text-white cursor-pointer"
+                className="rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 hover:from-blue-500 hover:to-cyan-400 px-6 py-2.5 text-sm font-semibold text-white cursor-pointer"
               >
                 Save Global Configuration
               </button>
             </form>
+
+            {/* Authorized Cloud Admins Manager */}
+            <div className="rounded-2xl bg-[#0B1221]/85 backdrop-blur-xl border border-cyan-500/20 p-6 space-y-4">
+              <h2 className="font-display text-xl font-bold text-white flex items-center gap-2">
+                <ShieldCheck className="w-5 h-5 text-cyan-400" />
+                Authorized Cloud Admins ({cloudAdmins.length})
+              </h2>
+              <form onSubmit={handleGrantAdmin} className="grid grid-cols-4 gap-3">
+                <input
+                  type="text"
+                  required
+                  placeholder="Firebase Auth UID"
+                  value={newAdminUid}
+                  onChange={(e) => setNewAdminUid(e.target.value)}
+                  className="rounded-xl bg-[#070B14] border border-slate-800 px-3 py-2 text-xs text-white font-mono"
+                />
+                <input
+                  type="email"
+                  required
+                  placeholder="Admin Email"
+                  value={newAdminEmail}
+                  onChange={(e) => setNewAdminEmail(e.target.value)}
+                  className="rounded-xl bg-[#070B14] border border-slate-800 px-3 py-2 text-xs text-white"
+                />
+                <input
+                  type="text"
+                  placeholder="Display Name"
+                  value={newAdminName}
+                  onChange={(e) => setNewAdminName(e.target.value)}
+                  className="rounded-xl bg-[#070B14] border border-slate-800 px-3 py-2 text-xs text-white"
+                />
+                <button
+                  type="submit"
+                  className="rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs px-4 py-2 cursor-pointer"
+                >
+                  Authorize Admin UID
+                </button>
+              </form>
+
+              <div className="space-y-2">
+                {cloudAdmins.map((adm) => (
+                  <div
+                    key={adm.uid}
+                    className="flex items-center justify-between rounded-xl bg-[#070B14] border border-slate-800 px-4 py-3 text-xs"
+                  >
+                    <div>
+                      <div className="font-semibold text-white">
+                        {adm.displayName} · <span className="text-cyan-300">{adm.email}</span>
+                      </div>
+                      <div className="font-mono text-slate-400 text-[11px]">{adm.uid}</div>
+                    </div>
+                    {adm.uid !== firebaseUser?.uid && (
+                      <button
+                        type="button"
+                        onClick={() => void deleteDoc(doc(db, 'admins', adm.uid))}
+                        className="p-2 rounded-lg bg-slate-800 hover:bg-rose-600/30 text-rose-400 cursor-pointer"
+                        title="Revoke admin access"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
           </div>
         )}
 
         {/* 2. QUIZ & SUBJECT MANAGEMENT */}
         {tab === 'quiz' && (
           <div className="space-y-6">
-            {/* Subject Manager */}
             <div className="grid grid-cols-12 gap-6">
               <form
                 onSubmit={handleSaveSubject}
-                className="col-span-5 rounded-2xl bg-[#0D1323] border border-slate-800 p-5 space-y-3 h-fit"
+                className="col-span-5 rounded-2xl bg-[#0B1221]/85 backdrop-blur-xl border border-cyan-500/20 p-5 space-y-3 h-fit"
               >
                 <h2 className="font-display text-lg font-bold text-white">
                   {editingSubjId ? 'Edit Subject' : 'Add New Subject'}
@@ -803,19 +1015,19 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                   placeholder="Subject Name (e.g. Cloud Architecture)"
                   value={subjName}
                   onChange={(e) => setSubjName(e.target.value)}
-                  className="w-full rounded-xl bg-[#090E1B] border border-slate-800 px-3.5 py-2.5 text-sm text-white"
+                  className="w-full rounded-xl bg-[#070B14] border border-slate-800 px-3.5 py-2.5 text-sm text-white"
                 />
                 <input
                   type="text"
                   placeholder="Short description"
                   value={subjDesc}
                   onChange={(e) => setSubjDesc(e.target.value)}
-                  className="w-full rounded-xl bg-[#090E1B] border border-slate-800 px-3.5 py-2.5 text-sm text-white"
+                  className="w-full rounded-xl bg-[#070B14] border border-slate-800 px-3.5 py-2.5 text-sm text-white"
                 />
                 <div className="flex gap-2">
                   <button
                     type="submit"
-                    className="rounded-xl bg-blue-600 hover:bg-blue-500 px-4 py-2 text-xs font-semibold text-white cursor-pointer"
+                    className="rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 px-4 py-2 text-xs font-semibold text-white cursor-pointer"
                   >
                     {editingSubjId ? 'Update Subject' : 'Create Subject'}
                   </button>
@@ -835,7 +1047,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                 </div>
               </form>
 
-              <div className="col-span-7 rounded-2xl bg-[#0D1323] border border-slate-800 p-5 space-y-3">
+              <div className="col-span-7 rounded-2xl bg-[#0B1221]/85 backdrop-blur-xl border border-cyan-500/20 p-5 space-y-3">
                 <h2 className="font-display text-lg font-bold text-white">
                   Active Subjects ({subjects.length})
                 </h2>
@@ -843,7 +1055,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                   {subjects.map((s) => (
                     <div
                       key={s.id}
-                      className="flex items-center justify-between rounded-xl bg-[#090E1B] border border-slate-800 p-3"
+                      className="flex items-center justify-between rounded-xl bg-[#070B14] border border-slate-800 p-3"
                     >
                       <div>
                         <div className="text-sm font-semibold text-white">{s.name}</div>
@@ -857,7 +1069,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                             setSubjName(s.name);
                             setSubjDesc(s.description);
                           }}
-                          className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-blue-300 cursor-pointer"
+                          className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 cursor-pointer"
                           title="Edit subject"
                         >
                           <Edit3 className="w-3.5 h-3.5" />
@@ -880,18 +1092,18 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
             {/* Question Builder */}
             <form
               onSubmit={handleSaveQuestion}
-              className="rounded-2xl bg-[#0D1323] border border-slate-800 p-6 space-y-4"
+              className="rounded-2xl bg-[#0B1221]/85 backdrop-blur-xl border border-cyan-500/20 p-6 space-y-4"
             >
               <h2 className="font-display text-lg font-bold text-white flex items-center gap-2">
-                <Plus className="w-4 h-4 text-blue-400" />
+                <Plus className="w-4 h-4 text-cyan-400" />
                 {editingQId ? 'Edit Question' : 'Add Quiz Question'}
               </h2>
 
-              <div className="grid grid-cols-4 gap-3">
+              <div className="grid grid-cols-5 gap-3">
                 <select
                   value={qSubjId}
                   onChange={(e) => setQSubjId(e.target.value)}
-                  className="rounded-xl bg-[#090E1B] border border-slate-800 px-3 py-2 text-sm text-white"
+                  className="rounded-xl bg-[#070B14] border border-slate-800 px-3 py-2 text-sm text-white"
                 >
                   {subjects.map((s) => (
                     <option key={s.id} value={s.id}>
@@ -902,7 +1114,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                 <select
                   value={qDiff}
                   onChange={(e) => setQDiff(e.target.value as Difficulty)}
-                  className="rounded-xl bg-[#090E1B] border border-slate-800 px-3 py-2 text-sm text-white"
+                  className="rounded-xl bg-[#070B14] border border-slate-800 px-3 py-2 text-sm text-white"
                 >
                   <option value="easy">Easy</option>
                   <option value="medium">Medium</option>
@@ -915,7 +1127,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                   value={qTime}
                   onChange={(e) => setQTime(Number(e.target.value))}
                   placeholder="Time (sec)"
-                  className="rounded-xl bg-[#090E1B] border border-slate-800 px-3 py-2 text-sm text-white"
+                  className="rounded-xl bg-[#070B14] border border-slate-800 px-3 py-2 text-sm text-white"
                 />
                 <input
                   type="number"
@@ -924,8 +1136,20 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                   value={qXp}
                   onChange={(e) => setQXp(Number(e.target.value))}
                   placeholder="XP Value"
-                  className="rounded-xl bg-[#090E1B] border border-slate-800 px-3 py-2 text-sm text-white"
+                  className="rounded-xl bg-[#070B14] border border-slate-800 px-3 py-2 text-sm text-white"
                 />
+                <select
+                  value={qEventId}
+                  onChange={(e) => setQEventId(e.target.value)}
+                  className="rounded-xl bg-[#070B14] border border-slate-800 px-3 py-2 text-xs text-white"
+                >
+                  <option value="">General Pool (No Event)</option>
+                  {events.map((ev) => (
+                    <option key={ev.id} value={ev.id}>
+                      Event: {ev.title}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <textarea
@@ -934,24 +1158,24 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                 placeholder="Question prompt..."
                 value={qText}
                 onChange={(e) => setQText(e.target.value)}
-                className="w-full rounded-xl bg-[#090E1B] border border-slate-800 px-4 py-2.5 text-sm text-white"
+                className="w-full rounded-xl bg-[#070B14] border border-slate-800 px-4 py-2.5 text-sm text-white"
               />
 
-              {/* ImgBB Question Image Upload */}
+              {/* ImgBB Question Diagram Upload */}
               <div className="flex items-center gap-3">
                 <input
                   type="text"
-                  placeholder="Optional Image URL (or upload via ImgBB ->)"
+                  placeholder="Optional Diagram URL (or upload compressed diagram to ImgBB ->)"
                   value={qImageUrl}
                   onChange={(e) => setQImageUrl(e.target.value)}
-                  className="flex-1 rounded-xl bg-[#090E1B] border border-slate-800 px-3.5 py-2 text-xs text-white"
+                  className="flex-1 rounded-xl bg-[#070B14] border border-slate-800 px-3.5 py-2 text-xs text-white"
                 />
-                <label className="inline-flex items-center gap-2 rounded-xl bg-slate-800 hover:bg-slate-700 px-4 py-2 text-xs font-semibold text-blue-300 cursor-pointer">
+                <label className="inline-flex items-center gap-2 rounded-xl bg-slate-800 hover:bg-slate-700 px-4 py-2 text-xs font-semibold text-cyan-300 cursor-pointer">
                   <Upload className="w-3.5 h-3.5" />
                   <span>{uploadingImage ? 'Uploading...' : 'Upload to ImgBB'}</span>
                   <input
                     type="file"
-                    accept="image/*"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
                     className="hidden"
                     onChange={(e) => {
                       const f = e.target.files?.[0];
@@ -982,7 +1206,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                         next[idx] = e.target.value;
                         setQOptions(next);
                       }}
-                      className="flex-1 rounded-xl bg-[#090E1B] border border-slate-800 px-3 py-2 text-sm text-white"
+                      className="flex-1 rounded-xl bg-[#070B14] border border-slate-800 px-3 py-2 text-sm text-white"
                     />
                   </div>
                 ))}
@@ -994,12 +1218,12 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                   placeholder="Explanation shown after answer"
                   value={qExplanation}
                   onChange={(e) => setQExplanation(e.target.value)}
-                  className="col-span-2 rounded-xl bg-[#090E1B] border border-slate-800 px-3.5 py-2 text-sm text-white"
+                  className="col-span-2 rounded-xl bg-[#070B14] border border-slate-800 px-3.5 py-2 text-sm text-white"
                 />
                 <select
                   value={qStatus}
                   onChange={(e) => setQStatus(e.target.value as 'published' | 'draft')}
-                  className="rounded-xl bg-[#090E1B] border border-slate-800 px-3 py-2 text-sm text-white"
+                  className="rounded-xl bg-[#070B14] border border-slate-800 px-3 py-2 text-sm text-white"
                 >
                   <option value="published">Published</option>
                   <option value="draft">Draft</option>
@@ -1009,7 +1233,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
               <div className="flex gap-2">
                 <button
                   type="submit"
-                  className="rounded-xl bg-blue-600 hover:bg-blue-500 px-5 py-2.5 text-xs font-semibold text-white cursor-pointer"
+                  className="rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 px-5 py-2.5 text-xs font-semibold text-white cursor-pointer"
                 >
                   {editingQId ? 'Update Question' : 'Save Question'}
                 </button>
@@ -1030,7 +1254,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
             </form>
 
             {/* Question Search & Bank */}
-            <div className="rounded-2xl bg-[#0D1323] border border-slate-800 p-6 space-y-4">
+            <div className="rounded-2xl bg-[#0B1221]/85 backdrop-blur-xl border border-cyan-500/20 p-6 space-y-4">
               <div className="flex items-center justify-between gap-3">
                 <h2 className="font-display text-lg font-bold text-white">
                   Question Bank ({filteredQuestions.length})
@@ -1043,13 +1267,13 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                       placeholder="Search questions..."
                       value={qSearch}
                       onChange={(e) => setQSearch(e.target.value)}
-                      className="rounded-xl bg-[#090E1B] border border-slate-800 pl-8 pr-3 py-2 text-xs text-white"
+                      className="rounded-xl bg-[#070B14] border border-slate-800 pl-8 pr-3 py-2 text-xs text-white"
                     />
                   </div>
                   <select
                     value={qFilterSubj}
                     onChange={(e) => setQFilterSubj(e.target.value)}
-                    className="rounded-xl bg-[#090E1B] border border-slate-800 px-3 py-2 text-xs text-white"
+                    className="rounded-xl bg-[#070B14] border border-slate-800 px-3 py-2 text-xs text-white"
                   >
                     <option value="all">All Subjects</option>
                     {subjects.map((s) => (
@@ -1061,7 +1285,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                   <select
                     value={qFilterDiff}
                     onChange={(e) => setQFilterDiff(e.target.value)}
-                    className="rounded-xl bg-[#090E1B] border border-slate-800 px-3 py-2 text-xs text-white"
+                    className="rounded-xl bg-[#070B14] border border-slate-800 px-3 py-2 text-xs text-white"
                   >
                     <option value="all">All Difficulties</option>
                     <option value="easy">Easy</option>
@@ -1075,7 +1299,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                 {filteredQuestions.map((q) => (
                   <div
                     key={q.id}
-                    className="flex items-center justify-between gap-4 rounded-xl bg-[#090E1B] border border-slate-800 p-3.5"
+                    className="flex items-center justify-between gap-4 rounded-xl bg-[#070B14] border border-slate-800 p-3.5"
                   >
                     <div className="min-w-0">
                       <div className="text-xs text-slate-400">
@@ -1102,7 +1326,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                           setQStatus(q.status);
                           setQEventId(q.eventId);
                         }}
-                        className="p-2 rounded-lg bg-slate-800 text-blue-300 cursor-pointer"
+                        className="p-2 rounded-lg bg-slate-800 text-cyan-300 cursor-pointer"
                       >
                         <Edit3 className="w-3.5 h-3.5" />
                       </button>
@@ -1126,7 +1350,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
           <div className="space-y-6">
             <form
               onSubmit={handleSaveEvent}
-              className="rounded-2xl bg-[#0D1323] border border-slate-800 p-6 space-y-4"
+              className="rounded-2xl bg-[#0B1221]/85 backdrop-blur-xl border border-cyan-500/20 p-6 space-y-4"
             >
               <h2 className="font-display text-lg font-bold text-white">
                 {editingEventId ? 'Edit Event' : 'Create Scheduled Event'}
@@ -1138,14 +1362,14 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                   placeholder="Event Title"
                   value={evtTitle}
                   onChange={(e) => setEvtTitle(e.target.value)}
-                  className="rounded-xl bg-[#090E1B] border border-slate-800 px-3.5 py-2.5 text-sm text-white"
+                  className="rounded-xl bg-[#070B14] border border-slate-800 px-3.5 py-2.5 text-sm text-white"
                 />
                 <input
                   type="text"
                   placeholder="Reward Summary"
                   value={evtReward}
                   onChange={(e) => setEvtReward(e.target.value)}
-                  className="rounded-xl bg-[#090E1B] border border-slate-800 px-3.5 py-2.5 text-sm text-white"
+                  className="rounded-xl bg-[#070B14] border border-slate-800 px-3.5 py-2.5 text-sm text-white"
                 />
               </div>
               <textarea
@@ -1153,7 +1377,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                 placeholder="Event description"
                 value={evtDesc}
                 onChange={(e) => setEvtDesc(e.target.value)}
-                className="w-full rounded-xl bg-[#090E1B] border border-slate-800 px-3.5 py-2.5 text-sm text-white"
+                className="w-full rounded-xl bg-[#070B14] border border-slate-800 px-3.5 py-2.5 text-sm text-white"
               />
               <div className="flex items-center gap-3">
                 <input
@@ -1161,14 +1385,14 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                   placeholder="Event Banner URL (or upload via ImgBB)"
                   value={evtBanner}
                   onChange={(e) => setEvtBanner(e.target.value)}
-                  className="flex-1 rounded-xl bg-[#090E1B] border border-slate-800 px-3.5 py-2 text-xs text-white"
+                  className="flex-1 rounded-xl bg-[#070B14] border border-slate-800 px-3.5 py-2 text-xs text-white"
                 />
-                <label className="inline-flex items-center gap-2 rounded-xl bg-slate-800 px-4 py-2 text-xs font-semibold text-blue-300 cursor-pointer">
+                <label className="inline-flex items-center gap-2 rounded-xl bg-slate-800 px-4 py-2 text-xs font-semibold text-cyan-300 cursor-pointer">
                   <Upload className="w-3.5 h-3.5" />
-                  <span>Upload Banner</span>
+                  <span>{uploadingImage ? 'Uploading...' : 'Upload Banner'}</span>
                   <input
                     type="file"
-                    accept="image/*"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
                     className="hidden"
                     onChange={(e) => {
                       const f = e.target.files?.[0];
@@ -1184,7 +1408,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                     type="datetime-local"
                     value={evtStart}
                     onChange={(e) => setEvtStart(e.target.value)}
-                    className="w-full rounded-xl bg-[#090E1B] border border-slate-800 px-3 py-2 text-xs text-white"
+                    className="w-full rounded-xl bg-[#070B14] border border-slate-800 px-3 py-2 text-xs text-white"
                   />
                 </div>
                 <div>
@@ -1193,7 +1417,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                     type="datetime-local"
                     value={evtEnd}
                     onChange={(e) => setEvtEnd(e.target.value)}
-                    className="w-full rounded-xl bg-[#090E1B] border border-slate-800 px-3 py-2 text-xs text-white"
+                    className="w-full rounded-xl bg-[#070B14] border border-slate-800 px-3 py-2 text-xs text-white"
                   />
                 </div>
                 <div>
@@ -1204,7 +1428,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                     max={90}
                     value={evtTimePerQ}
                     onChange={(e) => setEvtTimePerQ(Number(e.target.value))}
-                    className="w-full rounded-xl bg-[#090E1B] border border-slate-800 px-3 py-2 text-xs text-white"
+                    className="w-full rounded-xl bg-[#070B14] border border-slate-800 px-3 py-2 text-xs text-white"
                   />
                 </div>
               </div>
@@ -1214,20 +1438,20 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                     type="checkbox"
                     checked={evtPublished}
                     onChange={(e) => setEvtPublished(e.target.checked)}
-                    className="w-4 h-4 accent-blue-600"
+                    className="w-4 h-4 accent-cyan-500"
                   />
                   Publish Event Immediately
                 </label>
                 <button
                   type="submit"
-                  className="rounded-xl bg-blue-600 hover:bg-blue-500 px-5 py-2 text-xs font-semibold text-white cursor-pointer"
+                  className="rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 px-5 py-2 text-xs font-semibold text-white cursor-pointer"
                 >
                   {editingEventId ? 'Update Event' : 'Create Event'}
                 </button>
               </div>
             </form>
 
-            <div className="rounded-2xl bg-[#0D1323] border border-slate-800 p-6 space-y-3">
+            <div className="rounded-2xl bg-[#0B1221]/85 backdrop-blur-xl border border-cyan-500/20 p-6 space-y-3">
               <h2 className="font-display text-lg font-bold text-white">
                 Scheduled &amp; Published Events ({events.length})
               </h2>
@@ -1235,7 +1459,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                 {events.map((evt) => (
                   <div
                     key={evt.id}
-                    className="flex items-center justify-between rounded-xl bg-[#090E1B] border border-slate-800 p-4"
+                    className="flex items-center justify-between rounded-xl bg-[#070B14] border border-slate-800 p-4"
                   >
                     <div>
                       <div className="text-sm font-semibold text-white">{evt.title}</div>
@@ -1248,7 +1472,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                       <button
                         type="button"
                         onClick={() => void handleViewEventParticipants(evt)}
-                        className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs text-blue-300 cursor-pointer"
+                        className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs text-cyan-300 cursor-pointer"
                       >
                         Results
                       </button>
@@ -1273,7 +1497,6 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                         onClick={async () => {
                           await deleteDoc(doc(db, 'events', evt.id));
                           await writeAuditLog('DELETE_EVENT', evt.id, evt.title);
-                          void loadAllAdminData();
                         }}
                         className="p-2 rounded-lg bg-slate-800 text-rose-400 cursor-pointer"
                       >
@@ -1285,7 +1508,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
               </div>
 
               {selectedEventRoster && (
-                <div className="mt-4 rounded-xl bg-[#090E1B] border border-blue-500/30 p-4 space-y-2">
+                <div className="mt-4 rounded-xl bg-[#070B14] border border-cyan-500/30 p-4 space-y-2">
                   <div className="flex justify-between text-xs font-semibold text-white">
                     <span>Participants: {selectedEventRoster.title}</span>
                     <button
@@ -1316,15 +1539,153 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
           </div>
         )}
 
-        {/* 4. NOTIFICATIONS */}
+        {/* 4. RANKED SEASONS & LIVE MATCH MONITORING */}
+        {tab === 'ranked' && (
+          <div className="space-y-6">
+            <form
+              onSubmit={handleCreateSeason}
+              className="rounded-2xl bg-[#0B1221]/85 backdrop-blur-xl border border-cyan-500/20 p-6 space-y-4"
+            >
+              <h2 className="font-display text-lg font-bold text-white flex items-center gap-2">
+                <Crown className="w-5 h-5 text-amber-400" />
+                Rank Mode Season Configuration
+              </h2>
+              <div className="grid grid-cols-3 gap-3">
+                <input
+                  type="text"
+                  required
+                  placeholder="Season Title"
+                  value={seasonTitle}
+                  onChange={(e) => setSeasonTitle(e.target.value)}
+                  className="rounded-xl bg-[#070B14] border border-slate-800 px-3.5 py-2.5 text-sm text-white"
+                />
+                <input
+                  type="text"
+                  required
+                  placeholder="Season Key (e.g. S2-2026)"
+                  value={seasonKey}
+                  onChange={(e) => setSeasonKey(e.target.value)}
+                  className="rounded-xl bg-[#070B14] border border-slate-800 px-3.5 py-2.5 text-sm text-white font-mono-num"
+                />
+                <label className="flex items-center gap-2 rounded-xl bg-[#070B14] border border-slate-800 px-3.5 py-2.5 text-xs text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={seasonActive}
+                    onChange={(e) => setSeasonActive(e.target.checked)}
+                    className="w-4 h-4 accent-cyan-500"
+                  />
+                  <span>Active Season</span>
+                </label>
+              </div>
+              <input
+                type="text"
+                placeholder="Season reward summary..."
+                value={seasonReward}
+                onChange={(e) => setSeasonReward(e.target.value)}
+                className="w-full rounded-xl bg-[#070B14] border border-slate-800 px-3.5 py-2.5 text-sm text-white"
+              />
+              <button
+                type="submit"
+                className="rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 px-5 py-2.5 text-xs font-semibold text-white cursor-pointer"
+              >
+                Create Ranked Season
+              </button>
+
+              <div className="space-y-2 pt-2">
+                {seasons.map((s) => (
+                  <div
+                    key={s.id}
+                    className="flex items-center justify-between rounded-xl bg-[#070B14] border border-slate-800 px-4 py-3 text-xs"
+                  >
+                    <div>
+                      <div className="font-semibold text-white">
+                        {s.title} <span className="text-cyan-400 font-mono-num">({s.seasonKey})</span>
+                      </div>
+                      <div className="text-slate-400">{s.rewardSummary}</div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void updateDoc(doc(db, 'rankedSeasons', s.id), {
+                            isActive: !s.isActive,
+                          })
+                        }
+                        className={`rounded-lg px-3 py-1.5 font-semibold cursor-pointer ${
+                          s.isActive
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : 'bg-slate-800 text-slate-400'
+                        }`}
+                      >
+                        {s.isActive ? 'Active' : 'Inactive'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void deleteDoc(doc(db, 'rankedSeasons', s.id))}
+                        className="p-2 rounded-lg bg-slate-800 text-rose-400 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </form>
+
+            {/* Live Match Monitoring */}
+            <div className="rounded-2xl bg-[#0B1221]/85 backdrop-blur-xl border border-cyan-500/20 p-6 space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="font-display text-lg font-bold text-white flex items-center gap-2">
+                  <Activity className="w-5 h-5 text-cyan-400" />
+                  Live Multiplayer Match Monitor ({liveRooms.length})
+                </h2>
+                <span className="text-xs text-emerald-400">Real-Time Cloud Stream</span>
+              </div>
+
+              {liveRooms.length === 0 ? (
+                <p className="text-xs text-slate-400">No active or recent Custom Rooms found.</p>
+              ) : (
+                <div className="space-y-2 max-h-96 overflow-y-auto">
+                  {liveRooms.map((r) => (
+                    <div
+                      key={r.id}
+                      className="flex items-center justify-between rounded-xl bg-[#070B14] border border-slate-800 px-4 py-3 text-xs"
+                    >
+                      <div>
+                        <div className="font-semibold text-white">
+                          Room <span className="font-mono-num text-cyan-300">{r.roomCode}</span> · Host: {r.hostName}
+                        </div>
+                        <div className="text-slate-400">
+                          {r.subjectName} · {r.playerCount}/{r.maxPlayers} players · Status: <span className="uppercase text-amber-300">{r.status}</span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await deleteDoc(doc(db, 'customRooms', r.id));
+                          await writeAuditLog('CLOSE_CUSTOM_ROOM', r.id, `Closed room ${r.roomCode}`);
+                        }}
+                        className="rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 px-3 py-1.5 font-semibold cursor-pointer"
+                      >
+                        Force Close
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* 5. NOTIFICATIONS */}
         {tab === 'notifications' && (
           <div className="space-y-6">
             <form
               onSubmit={handleCreateNotification}
-              className="rounded-2xl bg-[#0D1323] border border-slate-800 p-6 space-y-4"
+              className="rounded-2xl bg-[#0B1221]/85 backdrop-blur-xl border border-cyan-500/20 p-6 space-y-4"
             >
               <h2 className="font-display text-lg font-bold text-white">
-                Publish Announcement / Notification
+                Publish Live Announcement / Notification
               </h2>
               <div className="grid grid-cols-3 gap-3">
                 <input
@@ -1333,14 +1694,14 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                   placeholder="Title"
                   value={notifTitle}
                   onChange={(e) => setNotifTitle(e.target.value)}
-                  className="rounded-xl bg-[#090E1B] border border-slate-800 px-3.5 py-2 text-sm text-white"
+                  className="rounded-xl bg-[#070B14] border border-slate-800 px-3.5 py-2 text-sm text-white"
                 />
                 <select
                   value={notifCategory}
                   onChange={(e) =>
                     setNotifCategory(e.target.value as 'announcement' | 'event' | 'update' | 'reward')
                   }
-                  className="rounded-xl bg-[#090E1B] border border-slate-800 px-3 py-2 text-sm text-white"
+                  className="rounded-xl bg-[#070B14] border border-slate-800 px-3 py-2 text-sm text-white"
                 >
                   <option value="announcement">Announcement</option>
                   <option value="event">Event</option>
@@ -1352,7 +1713,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                   onChange={(e) =>
                     setNotifAudience(e.target.value as 'all' | 'ranked' | 'new_players')
                   }
-                  className="rounded-xl bg-[#090E1B] border border-slate-800 px-3 py-2 text-sm text-white"
+                  className="rounded-xl bg-[#070B14] border border-slate-800 px-3 py-2 text-sm text-white"
                 >
                   <option value="all">All Players</option>
                   <option value="ranked">Ranked Players</option>
@@ -1365,7 +1726,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                 placeholder="Notification message..."
                 value={notifMsg}
                 onChange={(e) => setNotifMsg(e.target.value)}
-                className="w-full rounded-xl bg-[#090E1B] border border-slate-800 px-3.5 py-2 text-sm text-white"
+                className="w-full rounded-xl bg-[#070B14] border border-slate-800 px-3.5 py-2 text-sm text-white"
               />
               <div className="flex items-center gap-3">
                 <input
@@ -1373,14 +1734,14 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                   placeholder="Optional Image URL"
                   value={notifImage}
                   onChange={(e) => setNotifImage(e.target.value)}
-                  className="flex-1 rounded-xl bg-[#090E1B] border border-slate-800 px-3.5 py-2 text-xs text-white"
+                  className="flex-1 rounded-xl bg-[#070B14] border border-slate-800 px-3.5 py-2 text-xs text-white"
                 />
-                <label className="inline-flex items-center gap-2 rounded-xl bg-slate-800 px-4 py-2 text-xs font-semibold text-blue-300 cursor-pointer">
+                <label className="inline-flex items-center gap-2 rounded-xl bg-slate-800 px-4 py-2 text-xs font-semibold text-cyan-300 cursor-pointer">
                   <Upload className="w-3.5 h-3.5" />
-                  <span>Upload Image</span>
+                  <span>{uploadingImage ? 'Uploading...' : 'Upload Image'}</span>
                   <input
                     type="file"
-                    accept="image/*"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
                     className="hidden"
                     onChange={(e) => {
                       const f = e.target.files?.[0];
@@ -1392,23 +1753,23 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                   type="datetime-local"
                   value={notifExpires}
                   onChange={(e) => setNotifExpires(e.target.value)}
-                  className="rounded-xl bg-[#090E1B] border border-slate-800 px-3 py-2 text-xs text-white"
+                  className="rounded-xl bg-[#070B14] border border-slate-800 px-3 py-2 text-xs text-white"
                 />
               </div>
               <button
                 type="submit"
-                className="rounded-xl bg-blue-600 hover:bg-blue-500 px-5 py-2.5 text-xs font-semibold text-white cursor-pointer"
+                className="rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 px-5 py-2.5 text-xs font-semibold text-white cursor-pointer"
               >
-                Send Notification
+                Send Live Notification
               </button>
             </form>
 
-            <div className="rounded-2xl bg-[#0D1323] border border-slate-800 p-6 space-y-2.5">
+            <div className="rounded-2xl bg-[#0B1221]/85 backdrop-blur-xl border border-cyan-500/20 p-6 space-y-2.5">
               <h2 className="font-display text-lg font-bold text-white">Published Feed</h2>
               {notifications.map((n) => (
                 <div
                   key={n.id}
-                  className="flex items-center justify-between rounded-xl bg-[#090E1B] border border-slate-800 p-3.5"
+                  className="flex items-center justify-between rounded-xl bg-[#070B14] border border-slate-800 p-3.5"
                 >
                   <div>
                     <div className="text-sm font-semibold text-white">{n.title}</div>
@@ -1421,7 +1782,6 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                     onClick={async () => {
                       await deleteDoc(doc(db, 'notifications', n.id));
                       await writeAuditLog('DELETE_NOTIFICATION', n.id, n.title);
-                      void loadAllAdminData();
                     }}
                     className="p-2 rounded-lg bg-slate-800 text-rose-400 cursor-pointer"
                   >
@@ -1433,11 +1793,11 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
           </div>
         )}
 
-        {/* 5. APPLICATION VERSION MANAGEMENT */}
+        {/* 6. APPLICATION VERSION MANAGEMENT */}
         {tab === 'version' && (
           <form
             onSubmit={handleSaveGlobalSettings}
-            className="rounded-2xl bg-[#0D1323] border border-slate-800 p-6 space-y-4"
+            className="rounded-2xl bg-[#0B1221]/85 backdrop-blur-xl border border-cyan-500/20 p-6 space-y-4"
           >
             <h2 className="font-display text-xl font-bold text-white">
               Application Version Management
@@ -1449,7 +1809,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                   type="text"
                   value={curVer}
                   onChange={(e) => setCurVer(e.target.value)}
-                  className="w-full rounded-xl bg-[#090E1B] border border-slate-800 px-3.5 py-2.5 font-mono-num text-sm text-white"
+                  className="w-full rounded-xl bg-[#070B14] border border-slate-800 px-3.5 py-2.5 font-mono-num text-sm text-white"
                 />
               </div>
               <div>
@@ -1458,7 +1818,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                   type="text"
                   value={latVer}
                   onChange={(e) => setLatVer(e.target.value)}
-                  className="w-full rounded-xl bg-[#090E1B] border border-slate-800 px-3.5 py-2.5 font-mono-num text-sm text-white"
+                  className="w-full rounded-xl bg-[#070B14] border border-slate-800 px-3.5 py-2.5 font-mono-num text-sm text-white"
                 />
               </div>
             </div>
@@ -1468,7 +1828,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                 type="text"
                 value={updAnnouncement}
                 onChange={(e) => setUpdAnnouncement(e.target.value)}
-                className="w-full rounded-xl bg-[#090E1B] border border-slate-800 px-3.5 py-2.5 text-sm text-white"
+                className="w-full rounded-xl bg-[#070B14] border border-slate-800 px-3.5 py-2.5 text-sm text-white"
               />
             </div>
             <div>
@@ -1477,22 +1837,22 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                 rows={3}
                 value={relNotes}
                 onChange={(e) => setRelNotes(e.target.value)}
-                className="w-full rounded-xl bg-[#090E1B] border border-slate-800 px-3.5 py-2.5 text-sm text-white"
+                className="w-full rounded-xl bg-[#070B14] border border-slate-800 px-3.5 py-2.5 text-sm text-white"
               />
             </div>
             <button
               type="submit"
-              className="rounded-xl bg-blue-600 hover:bg-blue-500 px-6 py-2.5 text-sm font-semibold text-white cursor-pointer"
+              className="rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 px-6 py-2.5 text-sm font-semibold text-white cursor-pointer"
             >
               Publish Version Update
             </button>
           </form>
         )}
 
-        {/* 6. PLAYER MANAGEMENT */}
+        {/* 7. PLAYER MANAGEMENT */}
         {tab === 'players' && (
           <div className="grid grid-cols-12 gap-6">
-            <div className="col-span-7 rounded-2xl bg-[#0D1323] border border-slate-800 p-5 space-y-4">
+            <div className="col-span-7 rounded-2xl bg-[#0B1221]/85 backdrop-blur-xl border border-cyan-500/20 p-5 space-y-4">
               <div className="flex items-center justify-between gap-3">
                 <h2 className="font-display text-lg font-bold text-white">
                   Registered Players ({filteredPlayers.length})
@@ -1502,14 +1862,14 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                   placeholder="Search name or Player ID..."
                   value={playerSearch}
                   onChange={(e) => setPlayerSearch(e.target.value)}
-                  className="rounded-xl bg-[#090E1B] border border-slate-800 px-3.5 py-2 text-xs text-white"
+                  className="rounded-xl bg-[#070B14] border border-slate-800 px-3.5 py-2 text-xs text-white"
                 />
               </div>
               <div className="space-y-2 max-h-[500px] overflow-y-auto">
                 {filteredPlayers.map((p) => (
                   <div
                     key={p.uid}
-                    className="flex items-center justify-between rounded-xl bg-[#090E1B] border border-slate-800 p-3"
+                    className="flex items-center justify-between rounded-xl bg-[#070B14] border border-slate-800 p-3"
                   >
                     <div className="flex items-center gap-3 min-w-0">
                       <img
@@ -1526,7 +1886,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                           ) : null}
                         </div>
                         <div className="text-xs text-slate-400 font-mono-num">
-                          ID {p.playerId} · Lv.{p.level} · {p.xp} XP · {p.accuracy}%
+                          ID {p.playerId} · Lv.{p.level} · {p.xp} XP · {p.rankPoints} RP
                         </div>
                       </div>
                     </div>
@@ -1534,7 +1894,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                       <button
                         type="button"
                         onClick={() => void handleInspectPlayer(p)}
-                        className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs text-blue-300 cursor-pointer"
+                        className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs text-cyan-300 cursor-pointer"
                       >
                         Inspect
                       </button>
@@ -1555,7 +1915,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
               </div>
             </div>
 
-            <div className="col-span-5 rounded-2xl bg-[#0D1323] border border-slate-800 p-5 space-y-4 h-fit">
+            <div className="col-span-5 rounded-2xl bg-[#0B1221]/85 backdrop-blur-xl border border-cyan-500/20 p-5 space-y-4 h-fit">
               <h2 className="font-display text-lg font-bold text-white">Player Profile Details</h2>
               {!inspectedPlayer ? (
                 <p className="text-xs text-slate-400">
@@ -1574,20 +1934,20 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                       <div className="text-sm font-bold text-white">
                         {inspectedPlayer.pub.displayName}
                       </div>
-                      <div className="font-mono-num text-blue-300">
+                      <div className="font-mono-num text-cyan-300">
                         ID {inspectedPlayer.pub.playerId}
                       </div>
                     </div>
                   </div>
                   {inspectedPlayer.priv && (
-                    <div className="rounded-xl bg-[#090E1B] border border-slate-800 p-3 space-y-1 text-slate-300">
+                    <div className="rounded-xl bg-[#070B14] border border-slate-800 p-3 space-y-1 text-slate-300">
                       <div>Email: {inspectedPlayer.priv.email}</div>
                       <div>Full Name: {inspectedPlayer.priv.fullName}</div>
                       <div>School: {inspectedPlayer.priv.schoolName}</div>
                       <div>Birthday: {inspectedPlayer.priv.birthday}</div>
                     </div>
                   )}
-                  <div className="rounded-xl bg-[#090E1B] border border-slate-800 p-3 space-y-1 font-mono-num text-slate-300">
+                  <div className="rounded-xl bg-[#070B14] border border-slate-800 p-3 space-y-1 font-mono-num text-slate-300">
                     <div>Level {inspectedPlayer.pub.level} · {inspectedPlayer.pub.xp} XP</div>
                     <div>Games: {inspectedPlayer.pub.gamesPlayed} · Wins: {inspectedPlayer.pub.gamesWon}</div>
                     <div>Accuracy: {inspectedPlayer.pub.accuracy}%</div>
@@ -1601,7 +1961,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                         {inspectedPlayer.matches.map((m) => (
                           <div
                             key={m.id}
-                            className="flex justify-between rounded-lg bg-[#090E1B] px-3 py-2 text-slate-300"
+                            className="flex justify-between rounded-lg bg-[#070B14] px-3 py-2 text-slate-300"
                           >
                             <span>{m.subjectName}</span>
                             <span className="font-mono-num">
@@ -1618,9 +1978,9 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
           </div>
         )}
 
-        {/* 7. AUDIT LOGS */}
+        {/* 8. AUDIT LOGS */}
         {tab === 'logs' && (
-          <div className="rounded-2xl bg-[#0D1323] border border-slate-800 p-6 space-y-3">
+          <div className="rounded-2xl bg-[#0B1221]/85 backdrop-blur-xl border border-cyan-500/20 p-6 space-y-3">
             <h2 className="font-display text-lg font-bold text-white">
               Administrative Audit Log ({logs.length})
             </h2>
@@ -1628,10 +1988,10 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
               {logs.map((l) => (
                 <div
                   key={l.id}
-                  className="flex items-center justify-between rounded-xl bg-[#090E1B] border border-slate-800 px-4 py-3 text-xs"
+                  className="flex items-center justify-between rounded-xl bg-[#070B14] border border-slate-800 px-4 py-3 text-xs"
                 >
                   <div>
-                    <span className="font-mono-num font-bold text-blue-300">{l.action}</span>
+                    <span className="font-mono-num font-bold text-cyan-300">{l.action}</span>
                     <span className="text-slate-400 mx-2">·</span>
                     <span className="text-slate-200">{l.details}</span>
                   </div>

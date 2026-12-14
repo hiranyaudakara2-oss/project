@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
-import { Check, RefreshCw, Sparkles, UserCheck } from 'lucide-react';
+import { Check, RefreshCw, Sparkles, Upload, UserCheck } from 'lucide-react';
 import { doc, getDoc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import { useAuth } from '../context/AuthContext';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { arenaAudio } from '../lib/audio';
+import { uploadImageToImgBB } from '../lib/imgbb';
 import {
   GAMING_AVATARS,
   generateCandidatePlayerId,
@@ -24,6 +25,7 @@ export function ProfileSetupScreen() {
   const [selectedAvatar, setSelectedAvatar] = useState(
     firebaseUser?.photoURL || GAMING_AVATARS[0].url
   );
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [createdSuccess, setCreatedSuccess] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -55,6 +57,19 @@ export function ProfileSetupScreen() {
 
   if (!firebaseUser) return null;
 
+  const handleAvatarUpload = async (file: File) => {
+    setErrorMsg(null);
+    setUploadingAvatar(true);
+    try {
+      const displayUrl = await uploadImageToImgBB(file, { maxDimension: 512, quality: 0.85 });
+      setSelectedAvatar(displayUrl);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Avatar upload failed.');
+    } finally {
+      setUploadingAvatar(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
@@ -84,7 +99,6 @@ export function ProfileSetupScreen() {
     arenaAudio.playClick();
 
     try {
-      // Final collision check
       const idLockRef = doc(db, 'playerIds', playerId);
       const lockSnap = await getDoc(idLockRef);
       if (lockSnap.exists()) {
@@ -166,7 +180,7 @@ export function ProfileSetupScreen() {
       setCreatedSuccess(true);
       window.setTimeout(() => {
         void refreshProfile();
-      }, 1300);
+      }, 1200);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${firebaseUser.uid}`);
     } finally {
@@ -176,18 +190,18 @@ export function ProfileSetupScreen() {
 
   if (createdSuccess) {
     return (
-      <div className="min-h-screen bg-[#070B14] flex items-center justify-center p-6">
+      <div className="min-h-screen arena-backdrop flex items-center justify-center p-6">
         <motion.div
           initial={{ scale: 0.9, opacity: 0 }}
           animate={{ scale: 1, opacity: 1 }}
-          className="w-full max-w-md rounded-3xl bg-[#0D1323] border border-blue-500/40 p-8 text-center space-y-4 shadow-[0_0_50px_rgba(59,130,246,0.2)]"
+          className="w-full max-w-md glass-panel-accent rounded-3xl p-8 text-center space-y-4"
         >
           <div className="mx-auto w-16 h-16 rounded-2xl bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center text-emerald-400">
             <Sparkles className="w-8 h-8" />
           </div>
           <h2 className="font-display text-2xl font-bold text-white">Arena Profile Ready</h2>
           <p className="text-sm text-slate-300">
-            Player ID <span className="font-mono-num font-bold text-blue-400">{playerId}</span> is registered. Entering the Arena...
+            Player ID <span className="font-mono-num font-bold text-cyan-400">{playerId}</span> is registered. Entering the Arena...
           </p>
         </motion.div>
       </div>
@@ -202,13 +216,13 @@ export function ProfileSetupScreen() {
   ];
 
   return (
-    <div className="min-h-screen bg-[#070B14] text-slate-100 py-8 px-4 sm:px-6 flex items-center justify-center">
+    <div className="min-h-screen arena-backdrop text-slate-100 py-8 px-4 sm:px-6 flex items-center justify-center">
       <motion.div
         initial={{ opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}
-        className="w-full max-w-2xl rounded-2xl bg-[#0D1323] border border-slate-800 p-6 sm:p-8 shadow-2xl space-y-6"
+        className="w-full max-w-2xl glass-panel-accent rounded-3xl p-6 sm:p-8 space-y-6"
       >
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-5">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.08] pb-5">
           <div>
             <h1 className="font-display text-2xl font-bold text-white">Create Player Profile</h1>
             <p className="text-sm text-slate-400 mt-1">
@@ -218,7 +232,7 @@ export function ProfileSetupScreen() {
           <button
             type="button"
             onClick={logout}
-            className="text-xs font-medium text-slate-400 hover:text-white px-3 py-2 rounded-lg border border-slate-800 hover:border-slate-700 transition-colors min-h-[40px]"
+            className="text-xs font-medium text-slate-300 hover:text-white px-3.5 py-2 rounded-xl glass-inset hover:border-white/20 transition-colors min-h-[40px] cursor-pointer"
           >
             Switch Account
           </button>
@@ -226,11 +240,11 @@ export function ProfileSetupScreen() {
 
         <form onSubmit={handleSubmit} className="space-y-6">
           {/* Unique 5-Char Player ID */}
-          <div className="rounded-xl bg-[#090E1B] border border-slate-800 p-4 flex flex-wrap items-center justify-between gap-4">
+          <div className="glass-inset rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4">
             <div>
               <div className="text-xs font-medium text-slate-400">Unique 5-Character Player ID</div>
               <div className="mt-1 flex items-center gap-3">
-                <span className="font-mono-num text-2xl font-bold tracking-[0.2em] text-blue-400">
+                <span className="font-mono-num text-2xl font-bold tracking-[0.2em] text-cyan-400">
                   {playerId || '.....'}
                 </span>
                 <span className="text-xs text-emerald-400 flex items-center gap-1">
@@ -242,18 +256,33 @@ export function ProfileSetupScreen() {
             <button
               type="button"
               onClick={() => void allocateUniquePlayerId()}
-              className="inline-flex items-center gap-2 rounded-xl bg-slate-800 hover:bg-slate-700 px-3.5 py-2 text-xs font-semibold text-slate-200 transition-colors min-h-[40px]"
+              className="inline-flex items-center gap-2 rounded-xl bg-slate-800 hover:bg-slate-700 px-3.5 py-2 text-xs font-semibold text-slate-200 transition-colors min-h-[40px] cursor-pointer"
             >
               <RefreshCw className="w-3.5 h-3.5" />
               New ID
             </button>
           </div>
 
-          {/* Avatar Picker */}
-          <div className="space-y-2.5">
-            <label className="block text-sm font-medium text-slate-200">
-              Choose Gaming Avatar
-            </label>
+          {/* Avatar Picker + ImgBB Custom Avatar Upload */}
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="block text-sm font-medium text-slate-200">
+                Choose or Upload Avatar
+              </label>
+              <label className="inline-flex items-center gap-2 rounded-xl bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 px-3.5 py-2 text-xs font-semibold text-cyan-300 cursor-pointer min-h-[40px]">
+                <Upload className="w-3.5 h-3.5" />
+                <span>{uploadingAvatar ? 'Uploading...' : 'Upload Custom Photo'}</span>
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void handleAvatarUpload(f);
+                  }}
+                />
+              </label>
+            </div>
             <div className="grid grid-cols-3 sm:grid-cols-5 gap-3">
               {avatarChoices.map((av) => {
                 const active = selectedAvatar === av.url;
@@ -267,8 +296,8 @@ export function ProfileSetupScreen() {
                     }}
                     className={`group rounded-xl p-2 border text-center transition-all cursor-pointer ${
                       active
-                        ? 'border-blue-500 bg-blue-500/10 shadow-[0_0_20px_rgba(59,130,246,0.2)]'
-                        : 'border-slate-800 bg-[#090E1B] hover:border-slate-700'
+                        ? 'border-cyan-400 bg-cyan-500/10 shadow-[0_0_20px_rgba(6,182,212,0.2)]'
+                        : 'border-slate-800 bg-[#070B14]/80 hover:border-slate-700'
                     }`}
                   >
                     <img
@@ -301,7 +330,7 @@ export function ProfileSetupScreen() {
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
                 placeholder="Enter your full name"
-                className="w-full rounded-xl bg-[#090E1B] border border-slate-800 focus:border-blue-500 focus:outline-none px-4 py-3 text-sm text-white placeholder:text-slate-500 min-h-[46px]"
+                className="w-full rounded-xl bg-[#070B14]/80 border border-slate-800 focus:border-cyan-500 focus:outline-none px-4 py-3 text-sm text-white placeholder:text-slate-500 min-h-[46px]"
               />
             </div>
 
@@ -318,7 +347,7 @@ export function ProfileSetupScreen() {
                 value={schoolName}
                 onChange={(e) => setSchoolName(e.target.value)}
                 placeholder="e.g. Royal College Colombo"
-                className="w-full rounded-xl bg-[#090E1B] border border-slate-800 focus:border-blue-500 focus:outline-none px-4 py-3 text-sm text-white placeholder:text-slate-500 min-h-[46px]"
+                className="w-full rounded-xl bg-[#070B14]/80 border border-slate-800 focus:border-cyan-500 focus:outline-none px-4 py-3 text-sm text-white placeholder:text-slate-500 min-h-[46px]"
               />
             </div>
 
@@ -333,7 +362,7 @@ export function ProfileSetupScreen() {
                 max={new Date().toISOString().slice(0, 10)}
                 value={birthday}
                 onChange={(e) => setBirthday(e.target.value)}
-                className="w-full rounded-xl bg-[#090E1B] border border-slate-800 focus:border-blue-500 focus:outline-none px-4 py-3 text-sm text-white min-h-[46px]"
+                className="w-full rounded-xl bg-[#070B14]/80 border border-slate-800 focus:border-cyan-500 focus:outline-none px-4 py-3 text-sm text-white min-h-[46px]"
               />
             </div>
           </div>
@@ -346,8 +375,8 @@ export function ProfileSetupScreen() {
 
           <button
             type="submit"
-            disabled={submitting}
-            className="w-full min-h-[50px] flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-semibold text-sm shadow-lg shadow-blue-600/20 transition-all disabled:opacity-60 cursor-pointer"
+            disabled={submitting || uploadingAvatar}
+            className="w-full min-h-[50px] flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 hover:from-blue-500 hover:to-cyan-400 text-white font-semibold text-sm shadow-lg shadow-cyan-500/20 transition-all disabled:opacity-60 cursor-pointer"
           >
             <UserCheck className="w-4 h-4" />
             {submitting ? 'Creating Player Profile...' : 'Complete Registration'}

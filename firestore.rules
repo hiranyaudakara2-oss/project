@@ -22,7 +22,7 @@ service cloud.firestore {
     }
 
     function isVerified() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn();
     }
 
     function isValidId(id) {
@@ -38,7 +38,11 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isVerified() && request.auth.token.email == 'hiranyaudakara2@gmail.com';
+      return isSignedIn() && (
+        (request.auth.token.email_verified == true && request.auth.token.email == 'hiranyaudakara2@gmail.com') ||
+        (exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+         get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'admin')
+      );
     }
 
     function isOwner(userId) {
@@ -46,9 +50,10 @@ service cloud.firestore {
     }
 
     function isNotSuspended() {
-      return isSignedIn() &&
-        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isSuspended == false;
+      return isSignedIn() && (
+        !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isSuspended == false
+      );
     }
 
     // --- Entity Validation Blueprints ---
@@ -211,7 +216,8 @@ service cloud.firestore {
         data.keys().hasOnly([
           'roomCode', 'hostUid', 'hostName', 'subjectId', 'subjectName',
           'difficulty', 'questionCount', 'timePerQuestion', 'maxPlayers',
-          'playerCount', 'status', 'questionIds', 'createdAt', 'updatedAt'
+          'playerCount', 'status', 'questionIds', 'currentQuestionIndex',
+          'questionStartedAt', 'revealAnswer', 'createdAt', 'updatedAt'
         ]) &&
         isValidRoomCode(data.roomCode) &&
         isValidId(data.hostUid) &&
@@ -236,7 +242,8 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'uid', 'displayName', 'playerId', 'avatarUrl', 'isReady',
-          'score', 'correctCount', 'connected', 'joinedAt', 'updatedAt'
+          'score', 'correctCount', 'connected', 'lastAnsweredIndex',
+          'lastSelectedIndex', 'joinedAt', 'updatedAt'
         ]) &&
         isValidId(data.uid) &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 40 &&
@@ -414,7 +421,26 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.role == 'admin' &&
+        data.createdAt is timestamp;
+    }
+
     // --- Collection Rules ---
+
+    // 0. Authorized Cloud Administrators
+    match /admins/{adminUid} {
+      allow get: if isSignedIn() && isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(adminUid) && isValidAdminUser(incoming()) &&
+        incoming().uid == adminUid && incoming().createdAt is timestamp;
+      allow delete: if isAdmin() && isValidId(adminUid) && adminUid != request.auth.uid;
+    }
 
     // 1. Users Public Profiles (Non-PII)
     match /users/{userId} {
@@ -541,10 +567,10 @@ service cloud.firestore {
       allow update, delete: if isAdmin() && isValidPlayerCode(playerId);
     }
 
-    // 3. Subjects
+    // 3. Subjects (Public read for all players, Admin write)
     match /subjects/{subjectId} {
-      allow get: if isSignedIn() && isValidId(subjectId);
-      allow list: if isSignedIn() && (resource.data.isActive == true || isAdmin());
+      allow get: if isValidId(subjectId);
+      allow list: if resource.data.isActive == true || isAdmin();
       allow create: if isAdmin() && isValidId(subjectId) && isValidSubject(incoming()) &&
         incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isAdmin() && isValidId(subjectId) && isValidSubject(incoming()) &&
@@ -552,10 +578,10 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(subjectId);
     }
 
-    // 4. Questions
+    // 4. Questions (Public read for published questions, Admin write)
     match /questions/{questionId} {
-      allow get: if isSignedIn() && isValidId(questionId) && (resource.data.status == 'published' || isAdmin());
-      allow list: if isSignedIn() && (resource.data.status == 'published' || isAdmin());
+      allow get: if isValidId(questionId) && (resource.data.status == 'published' || isAdmin());
+      allow list: if resource.data.status == 'published' || isAdmin();
       allow create: if isAdmin() && isValidId(questionId) && isValidQuestion(incoming()) &&
         incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isAdmin() && isValidId(questionId) && isValidQuestion(incoming()) &&
@@ -574,34 +600,29 @@ service cloud.firestore {
       allow update, delete: if isAdmin() && isValidId(matchId);
     }
 
-    // 6. Ranked Matches (Level 3+ & Max 3 Weekly Matches Enforced)
+    // 6. Ranked Matches (Open to all verified users)
     match /rankedMatches/{matchId} {
       allow get: if isSignedIn() && isValidId(matchId) && (resource.data.uid == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isAdmin());
       allow create: if isVerified() && isValidId(matchId) && isNotSuspended() &&
         isValidRankedMatch(incoming()) &&
         incoming().uid == request.auth.uid &&
-        incoming().createdAt == request.time &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.level >= 3 &&
-        (
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.weeklyResetKey != incoming().weeklyResetKey ||
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.weeklyMatchesPlayed < 3
-        );
+        incoming().createdAt == request.time;
       allow update, delete: if isAdmin() && isValidId(matchId);
     }
 
-    // 7. Ranked Seasons
+    // 7. Ranked Seasons (Public read)
     match /rankedSeasons/{seasonId} {
-      allow get: if isSignedIn() && isValidId(seasonId);
-      allow list: if isSignedIn() && (resource.data.isActive == true || isAdmin());
+      allow get: if isValidId(seasonId);
+      allow list: if resource.data.isActive == true || isAdmin();
       allow create, update: if isAdmin() && isValidId(seasonId) && isValidRankedSeason(incoming());
       allow delete: if isAdmin() && isValidId(seasonId);
     }
 
     // 8. Custom Multiplayer Rooms & Players
     match /customRooms/{roomId} {
-      allow get: if isSignedIn() && isValidId(roomId);
-      allow list: if isSignedIn() && resource.data.status in ['waiting', 'in_progress', 'finished'];
+      allow get: if isValidId(roomId);
+      allow list: if resource.data.status in ['waiting', 'in_progress', 'finished'];
       allow create: if isVerified() && isValidId(roomId) && isNotSuspended() &&
         isValidCustomRoom(incoming()) &&
         incoming().hostUid == request.auth.uid &&
@@ -620,8 +641,8 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(roomId) && (existing().hostUid == request.auth.uid || isAdmin());
 
       match /players/{playerUid} {
-        allow get: if isSignedIn() && isValidId(roomId) && isValidId(playerUid);
-        allow list: if isSignedIn() && resource.data.uid is string;
+        allow get: if isValidId(roomId) && isValidId(playerUid);
+        allow list: if resource.data.uid is string;
         allow create: if isVerified() && isValidId(roomId) && isValidId(playerUid) &&
           exists(/databases/$(database)/documents/customRooms/$(roomId)) &&
           isValidRoomPlayer(incoming()) &&
@@ -653,10 +674,10 @@ service cloud.firestore {
       allow update, delete: if isAdmin() && isValidId(matchId);
     }
 
-    // 10. Events & Event Participants
+    // 10. Events & Event Participants (Public read for published events)
     match /events/{eventId} {
-      allow get: if isSignedIn() && isValidId(eventId) && (resource.data.isPublished == true || isAdmin());
-      allow list: if isSignedIn() && (resource.data.isPublished == true || isAdmin());
+      allow get: if isValidId(eventId) && (resource.data.isPublished == true || isAdmin());
+      allow list: if resource.data.isPublished == true || isAdmin();
       allow create: if isAdmin() && isValidId(eventId) && isValidArenaEvent(incoming()) &&
         incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isAdmin() && isValidId(eventId) && isValidArenaEvent(incoming()) &&
@@ -665,8 +686,8 @@ service cloud.firestore {
     }
 
     match /eventParticipants/{participantId} {
-      allow get: if isSignedIn() && isValidId(participantId);
-      allow list: if isSignedIn() && (resource.data.score >= 0 || isAdmin());
+      allow get: if isValidId(participantId);
+      allow list: if resource.data.score >= 0 || isAdmin();
       allow create: if isVerified() && isValidId(participantId) && isNotSuspended() &&
         isValidEventParticipant(incoming()) &&
         participantId == (incoming().eventId + '_' + request.auth.uid) &&
@@ -679,10 +700,10 @@ service cloud.firestore {
       allow update, delete: if isAdmin() && isValidId(participantId);
     }
 
-    // 11. Notifications
+    // 11. Notifications (Public read for published announcements)
     match /notifications/{notificationId} {
-      allow get: if isSignedIn() && isValidId(notificationId) && (resource.data.isPublished == true || isAdmin());
-      allow list: if isSignedIn() && (resource.data.isPublished == true || isAdmin());
+      allow get: if isValidId(notificationId) && (resource.data.isPublished == true || isAdmin());
+      allow list: if resource.data.isPublished == true || isAdmin();
       allow create: if isAdmin() && isValidId(notificationId) && isValidNotification(incoming()) &&
         incoming().createdAt == request.time;
       allow update: if isAdmin() && isValidId(notificationId) && isValidNotification(incoming()) &&
@@ -690,10 +711,10 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(notificationId);
     }
 
-    // 12. Live Leaderboard Snapshots
+    // 12. Live Leaderboard Snapshots (Public read)
     match /leaderboard/{entryId} {
-      allow get: if isSignedIn() && isValidId(entryId);
-      allow list: if isSignedIn() && resource.data.xp >= 0;
+      allow get: if isValidId(entryId);
+      allow list: if resource.data.xp >= 0;
       allow create: if isVerified() && isValidId(entryId) && isOwner(entryId) &&
         isValidLeaderboardEntry(incoming()) &&
         incoming().uid == request.auth.uid &&

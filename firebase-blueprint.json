@@ -189,6 +189,9 @@
         "playerCount": { "type": "number" },
         "status": { "type": "string", "enum": ["waiting", "in_progress", "finished"] },
         "questionIds": { "type": "array" },
+        "currentQuestionIndex": { "type": "number" },
+        "questionStartedAt": { "type": "number" },
+        "revealAnswer": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -211,6 +214,8 @@
         "score": { "type": "number" },
         "correctCount": { "type": "number" },
         "connected": { "type": "boolean" },
+        "lastAnsweredIndex": { "type": "number" },
+        "lastSelectedIndex": { "type": "number" },
         "joinedAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -378,6 +383,19 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["adminUid", "adminEmail", "action", "targetId", "details", "createdAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized cloud administrator UID registry for Email/Password & Google Admin Panel login.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 80 },
+        "role": { "type": "string", "enum": ["admin"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "createdAt"]
     }
   },
   "firestore": {
@@ -452,6 +470,10 @@
     "/adminLogs/{logId}": {
       "schema": { "$ref": "#/entities/AdminLog" },
       "description": "Immutable administrative audit logs."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Authorized administrators verified by UID."
     }
   }
 }

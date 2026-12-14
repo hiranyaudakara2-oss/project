@@ -7,12 +7,15 @@ import {
   Music,
   Save,
   Shield,
+  Upload,
   Volume2,
 } from 'lucide-react';
 import { doc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import { useAuth } from '../context/AuthContext';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { arenaAudio } from '../lib/audio';
+import { useIsDesktopDevice } from '../lib/device';
+import { uploadImageToImgBB } from '../lib/imgbb';
 import { GAMING_AVATARS } from '../lib/progression';
 import { FIELD_LIMITS } from '../types/arena';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -29,48 +32,88 @@ export function SettingsView({
     profile,
     privateProfile,
     appSettings,
-    isAdmin,
+    isGuestSession,
+    loginWithGoogle,
+    updateLocalProfile,
     logout,
     refreshProfile,
   } = useAuth();
 
+  const isDesktop = useIsDesktopDevice();
   const [displayName, setDisplayName] = useState(profile?.displayName || '');
   const [schoolName, setSchoolName] = useState(privateProfile?.schoolName || '');
   const [birthday, setBirthday] = useState(privateProfile?.birthday || '');
   const [avatarUrl, setAvatarUrl] = useState(profile?.avatarUrl || '');
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [soundOn, setSoundOn] = useState(profile?.soundEnabled ?? true);
   const [musicOn, setMusicOn] = useState(profile?.musicEnabled ?? false);
   const [notifOn, setNotifOn] = useState(profile?.notificationsEnabled ?? true);
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const [errorNotice, setErrorNotice] = useState<string | null>(null);
   const [activeInfoDoc, setActiveInfoDoc] = useState<InfoDocKey | null>(null);
 
-  if (!profile || !firebaseUser) return null;
+  if (!profile) return null;
 
   const avatarChoices = [
-    ...(firebaseUser.photoURL
+    ...(firebaseUser?.photoURL
       ? [{ id: 'google', label: 'Google Photo', url: firebaseUser.photoURL }]
+      : []),
+    ...(avatarUrl &&
+    avatarUrl !== firebaseUser?.photoURL &&
+    !GAMING_AVATARS.some((g) => g.url === avatarUrl)
+      ? [{ id: 'custom-uploaded', label: 'Custom', url: avatarUrl }]
       : []),
     ...GAMING_AVATARS,
   ];
 
+  const handleAvatarUpload = async (file: File) => {
+    setErrorNotice(null);
+    setSavedNotice(null);
+    setUploadingAvatar(true);
+    try {
+      const displayUrl = await uploadImageToImgBB(file, { maxDimension: 512, quality: 0.85 });
+      setAvatarUrl(displayUrl);
+      setSavedNotice('Avatar uploaded via ImgBB. Click Save Profile Changes to apply.');
+    } catch (err) {
+      setErrorNotice(err instanceof Error ? err.message : 'Failed to upload avatar.');
+    } finally {
+      setUploadingAvatar(false);
+    }
+  };
+
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    setErrorNotice(null);
+    setSavedNotice(null);
     const cleanName = displayName.trim();
     const cleanSchool = schoolName.trim();
     if (
       cleanName.length < FIELD_LIMITS.DISPLAY_NAME_MIN ||
       cleanName.length > FIELD_LIMITS.DISPLAY_NAME_MAX
     ) {
-      setSavedNotice('Player name must be 2–40 characters.');
+      setErrorNotice('Player name must be 2–40 characters.');
       return;
     }
 
     setSaving(true);
-    setSavedNotice(null);
     arenaAudio.playClick();
 
     try {
+      if (!auth.currentUser) {
+        updateLocalProfile({
+          ...profile,
+          displayName: cleanName,
+          avatarUrl,
+          soundEnabled: soundOn,
+          musicEnabled: musicOn,
+          notificationsEnabled: notifOn,
+        });
+        arenaAudio.setPreferences(soundOn, musicOn);
+        setSavedNotice('Guest settings updated.');
+        return;
+      }
+
       const batch = writeBatch(db);
       batch.update(doc(db, 'users', profile.uid), {
         displayName: cleanName,
@@ -90,16 +133,31 @@ export function SettingsView({
         });
       }
 
-      batch.update(doc(db, 'leaderboard', profile.uid), {
-        displayName: cleanName,
-        avatarUrl,
-        updatedAt: serverTimestamp(),
-      });
+      batch.set(
+        doc(db, 'leaderboard', profile.uid),
+        {
+          uid: profile.uid,
+          playerId: profile.playerId,
+          displayName: cleanName,
+          avatarUrl,
+          level: profile.level,
+          xp: profile.xp,
+          rankPoints: profile.rankPoints,
+          weeklyRankPoints: profile.weeklyRankPoints,
+          monthlyRankPoints: profile.monthlyRankPoints,
+          accuracy: profile.accuracy,
+          customWins: profile.customWins,
+          eventWins: profile.eventWins,
+          gamesPlayed: profile.gamesPlayed,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
 
       await batch.commit();
       arenaAudio.setPreferences(soundOn, musicOn);
       await refreshProfile();
-      setSavedNotice('Settings saved.');
+      setSavedNotice('Settings synced to cloud.');
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `users/${profile.uid}`);
     } finally {
@@ -120,6 +178,11 @@ export function SettingsView({
       key === 'musicEnabled' ? nextVal : musicOn
     );
 
+    if (!auth.currentUser) {
+      updateLocalProfile({ ...profile, [key]: nextVal });
+      return;
+    }
+
     try {
       const batch = writeBatch(db);
       batch.update(doc(db, 'users', profile.uid), {
@@ -138,16 +201,16 @@ export function SettingsView({
         <div>
           <h1 className="font-display text-2xl font-bold text-white">Settings</h1>
           <p className="text-sm text-slate-400">
-            Customize your profile, audio preferences, and app installation.
+            Customize your profile, ImgBB avatar, audio preferences, and app installation.
           </p>
         </div>
         <div className="flex items-center gap-2">
           <PWAInstallButton />
-          {isAdmin && (
+          {isDesktop && (
             <button
               type="button"
               onClick={onOpenAdmin}
-              className="inline-flex items-center gap-2 rounded-xl bg-violet-600 hover:bg-violet-500 px-4 py-2.5 text-xs font-semibold text-white min-h-[44px] cursor-pointer"
+              className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 hover:from-blue-500 hover:to-cyan-400 px-4 py-2.5 text-xs font-semibold text-white min-h-[44px] cursor-pointer shadow-lg shadow-cyan-500/20"
             >
               <Shield className="w-4 h-4" />
               Admin Panel
@@ -160,9 +223,24 @@ export function SettingsView({
         {/* Profile Edit Form */}
         <form
           onSubmit={handleSaveProfile}
-          className="lg:col-span-7 rounded-2xl bg-[#0D1323] border border-slate-800 p-5 sm:p-6 space-y-4"
+          className="lg:col-span-7 glass-panel-accent rounded-3xl p-5 sm:p-6 space-y-4"
         >
-          <h2 className="font-display text-lg font-bold text-white">Player Profile</h2>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display text-lg font-bold text-white">Player Profile</h2>
+            <label className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-500/12 hover:bg-cyan-500/22 border border-cyan-400/30 px-3.5 py-2 text-xs font-semibold text-cyan-300 cursor-pointer min-h-[40px] transition-colors">
+              <Upload className="w-3.5 h-3.5" />
+              <span>{uploadingAvatar ? 'Uploading...' : 'Upload Avatar'}</span>
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) void handleAvatarUpload(f);
+                }}
+              />
+            </label>
+          </div>
 
           <div>
             <label className="block text-xs text-slate-400 mb-2">Avatar</label>
@@ -174,8 +252,8 @@ export function SettingsView({
                   onClick={() => setAvatarUrl(av.url)}
                   className={`rounded-xl p-1.5 border transition-all cursor-pointer ${
                     avatarUrl === av.url
-                      ? 'border-blue-500 bg-blue-500/15'
-                      : 'border-slate-800 bg-[#090E1B]'
+                      ? 'border-cyan-400 bg-cyan-500/15 shadow-[0_0_18px_rgba(6,182,212,0.22)]'
+                      : 'glass-inset hover:border-white/20'
                   }`}
                 >
                   <img
@@ -190,49 +268,57 @@ export function SettingsView({
           </div>
 
           <div>
-            <label className="block text-xs text-slate-400 mb-1">Player Name</label>
+            <label className="block text-xs text-slate-400 mb-1.5">Player Name</label>
             <input
               type="text"
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
               maxLength={FIELD_LIMITS.DISPLAY_NAME_MAX}
-              className="w-full rounded-xl bg-[#090E1B] border border-slate-800 px-4 py-2.5 text-sm text-white min-h-[44px]"
+              className="w-full rounded-xl glass-inset focus:border-cyan-400/60 focus:outline-none px-4 py-2.5 text-sm text-white min-h-[46px]"
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">School Name</label>
-              <input
-                type="text"
-                value={schoolName}
-                onChange={(e) => setSchoolName(e.target.value)}
-                maxLength={FIELD_LIMITS.SCHOOL_NAME_MAX}
-                className="w-full rounded-xl bg-[#090E1B] border border-slate-800 px-4 py-2.5 text-sm text-white min-h-[44px]"
-              />
+          {!isGuestSession && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-slate-400 mb-1.5">School Name</label>
+                <input
+                  type="text"
+                  value={schoolName}
+                  onChange={(e) => setSchoolName(e.target.value)}
+                  maxLength={FIELD_LIMITS.SCHOOL_NAME_MAX}
+                  className="w-full rounded-xl glass-inset focus:border-cyan-400/60 focus:outline-none px-4 py-2.5 text-sm text-white min-h-[46px]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1.5">Birthday</label>
+                <input
+                  type="date"
+                  value={birthday}
+                  onChange={(e) => setBirthday(e.target.value)}
+                  className="w-full rounded-xl glass-inset focus:border-cyan-400/60 focus:outline-none px-4 py-2.5 text-sm text-white min-h-[46px]"
+                />
+              </div>
             </div>
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Birthday</label>
-              <input
-                type="date"
-                value={birthday}
-                onChange={(e) => setBirthday(e.target.value)}
-                className="w-full rounded-xl bg-[#090E1B] border border-slate-800 px-4 py-2.5 text-sm text-white min-h-[44px]"
-              />
-            </div>
-          </div>
+          )}
 
           {savedNotice && (
             <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 px-3.5 py-2.5 text-xs text-emerald-300 flex items-center gap-2">
-              <Check className="w-4 h-4" />
+              <Check className="w-4 h-4 shrink-0" />
               {savedNotice}
+            </div>
+          )}
+
+          {errorNotice && (
+            <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3.5 py-2.5 text-xs text-rose-300">
+              {errorNotice}
             </div>
           )}
 
           <button
             type="submit"
-            disabled={saving}
-            className="w-full min-h-[46px] flex items-center justify-center gap-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-sm font-semibold text-white cursor-pointer"
+            disabled={saving || uploadingAvatar}
+            className="w-full min-h-[48px] flex items-center justify-center gap-2 rounded-xl btn-arena-primary text-sm font-semibold text-white cursor-pointer disabled:opacity-60"
           >
             <Save className="w-4 h-4" />
             {saving ? 'Saving Changes...' : 'Save Profile Changes'}
@@ -241,71 +327,69 @@ export function SettingsView({
 
         {/* Preferences & Account Info */}
         <div className="lg:col-span-5 space-y-5">
-          <div className="rounded-2xl bg-[#0D1323] border border-slate-800 p-5 space-y-3.5">
-            <h2 className="font-display text-lg font-bold text-white">Audio &amp; Alerts</h2>
+          <div className="glass-panel rounded-3xl p-5 sm:p-6 space-y-2">
+            <h2 className="font-display text-lg font-bold text-white mb-2">Audio &amp; Alerts</h2>
 
-            <label className="flex items-center justify-between py-2 cursor-pointer">
-              <span className="flex items-center gap-2.5 text-sm text-slate-200">
-                <Volume2 className="w-4 h-4 text-blue-400" />
-                Sound Effects
-              </span>
-              <input
-                type="checkbox"
-                checked={soundOn}
-                onChange={(e) => void togglePreference('soundEnabled', e.target.checked)}
-                className="w-5 h-5 accent-blue-600"
-              />
-            </label>
+            <div className="divide-y divide-white/[0.06]">
+              <label className="flex items-center justify-between py-3 cursor-pointer">
+                <span className="flex items-center gap-2.5 text-sm text-slate-200">
+                  <Volume2 className="w-4 h-4 text-cyan-400" />
+                  Sound Effects
+                </span>
+                <input
+                  type="checkbox"
+                  checked={soundOn}
+                  onChange={(e) => void togglePreference('soundEnabled', e.target.checked)}
+                  className="w-5 h-5 accent-cyan-400"
+                />
+              </label>
 
-            <label className="flex items-center justify-between py-2 cursor-pointer border-t border-slate-800/80">
-              <span className="flex items-center gap-2.5 text-sm text-slate-200">
-                <Music className="w-4 h-4 text-violet-400" />
-                Ambient Synth Music
-              </span>
-              <input
-                type="checkbox"
-                checked={musicOn}
-                onChange={(e) => void togglePreference('musicEnabled', e.target.checked)}
-                className="w-5 h-5 accent-blue-600"
-              />
-            </label>
+              <label className="flex items-center justify-between py-3 cursor-pointer">
+                <span className="flex items-center gap-2.5 text-sm text-slate-200">
+                  <Music className="w-4 h-4 text-blue-400" />
+                  Ambient Synth Music
+                </span>
+                <input
+                  type="checkbox"
+                  checked={musicOn}
+                  onChange={(e) => void togglePreference('musicEnabled', e.target.checked)}
+                  className="w-5 h-5 accent-cyan-400"
+                />
+              </label>
 
-            <label className="flex items-center justify-between py-2 cursor-pointer border-t border-slate-800/80">
-              <span className="flex items-center gap-2.5 text-sm text-slate-200">
-                <Bell className="w-4 h-4 text-amber-400" />
-                Event Notifications
-              </span>
-              <input
-                type="checkbox"
-                checked={notifOn}
-                onChange={(e) =>
-                  void togglePreference('notificationsEnabled', e.target.checked)
-                }
-                className="w-5 h-5 accent-blue-600"
-              />
-            </label>
+              <label className="flex items-center justify-between py-3 cursor-pointer">
+                <span className="flex items-center gap-2.5 text-sm text-slate-200">
+                  <Bell className="w-4 h-4 text-amber-400" />
+                  Event Notifications
+                </span>
+                <input
+                  type="checkbox"
+                  checked={notifOn}
+                  onChange={(e) =>
+                    void togglePreference('notificationsEnabled', e.target.checked)
+                  }
+                  className="w-5 h-5 accent-cyan-400"
+                />
+              </label>
+            </div>
           </div>
 
-          <div className="rounded-2xl bg-[#0D1323] border border-slate-800 p-5 space-y-3">
+          <div className="glass-panel rounded-3xl p-5 sm:p-6 space-y-4">
             <h2 className="font-display text-lg font-bold text-white">Account &amp; Version</h2>
-            <div className="space-y-1.5 text-xs text-slate-400">
-              <div className="flex justify-between">
-                <span>Email</span>
+            <div className="space-y-2 text-xs text-slate-400">
+              <div className="flex justify-between gap-2">
+                <span>Account Type</span>
                 <span className="text-slate-200 truncate max-w-[200px]">
-                  {firebaseUser.email}
+                  {firebaseUser?.email || 'Guest Visitor'}
                 </span>
               </div>
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-2">
                 <span>Player ID</span>
-                <span className="font-mono-num text-blue-300 font-bold">
+                <span className="font-mono-num text-cyan-300 font-bold">
                   {profile.playerId}
                 </span>
               </div>
-              <div className="flex justify-between">
-                <span>Theme</span>
-                <span className="text-slate-200">Dark Gaming</span>
-              </div>
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-2">
                 <span>App Version</span>
                 <span className="font-mono-num text-emerald-300">
                   v{appSettings.currentVersion} (Latest v{appSettings.latestVersion})
@@ -313,8 +397,18 @@ export function SettingsView({
               </div>
             </div>
 
+            {isGuestSession && (
+              <button
+                type="button"
+                onClick={() => void loginWithGoogle()}
+                className="w-full min-h-[46px] flex items-center justify-center gap-2 rounded-xl bg-white hover:bg-slate-100 active:scale-[0.985] text-xs font-semibold text-slate-900 cursor-pointer transition-all"
+              >
+                Link Google Account to Save Permanently
+              </button>
+            )}
+
             {appSettings.releaseNotes && (
-              <div className="rounded-xl bg-[#090E1B] border border-slate-800 p-3 text-xs text-slate-400">
+              <div className="glass-inset rounded-xl p-3 text-xs text-slate-400">
                 {appSettings.releaseNotes}
               </div>
             )}
@@ -322,7 +416,7 @@ export function SettingsView({
             <button
               type="button"
               onClick={() => void logout()}
-              className="w-full min-h-[44px] flex items-center justify-center gap-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-sm font-semibold text-rose-300 cursor-pointer"
+              className="w-full min-h-[46px] flex items-center justify-center gap-2 rounded-xl bg-rose-500/12 hover:bg-rose-500/22 border border-rose-500/30 text-sm font-semibold text-rose-300 cursor-pointer transition-colors"
             >
               <LogOut className="w-4 h-4" />
               Log Out
@@ -332,9 +426,9 @@ export function SettingsView({
       </div>
 
       {/* Info Pages Footer Links */}
-      <div className="rounded-2xl bg-[#0D1323] border border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3">
+      <div className="glass-panel rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2 text-xs text-slate-400">
-          <Info className="w-4 h-4 text-blue-400" />
+          <Info className="w-4 h-4 text-cyan-400" />
           <span>Platform Information</span>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -350,7 +444,7 @@ export function SettingsView({
               key={key}
               type="button"
               onClick={() => setActiveInfoDoc(key)}
-              className="rounded-lg bg-[#090E1B] border border-slate-800 hover:border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 cursor-pointer"
+              className="rounded-xl glass-inset hover:border-white/20 px-3.5 py-2 text-xs font-medium text-slate-300 hover:text-white cursor-pointer transition-colors"
             >
               {label}
             </button>
@@ -359,8 +453,8 @@ export function SettingsView({
       </div>
 
       {activeInfoDoc && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
-          <div className="w-full max-w-lg rounded-2xl bg-[#0D1323] border border-slate-800 p-6 space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4">
+          <div className="w-full max-w-lg max-h-[90dvh] overflow-y-auto glass-panel-accent rounded-3xl p-6 space-y-4">
             <h3 className="font-display text-xl font-bold text-white">
               {activeInfoDoc === 'about'
                 ? 'About TECH QUIZ ARENA'
@@ -383,7 +477,7 @@ export function SettingsView({
               )}
               {activeInfoDoc === 'terms' && (
                 <p>
-                  Players must compete fairly using a single verified Google account. Automated scripts, score tampering, or disruptive behavior in custom rooms may result in account suspension.
+                  Players must compete fairly. Automated scripts, score tampering, or disruptive behavior in custom rooms may result in account suspension.
                 </p>
               )}
               {activeInfoDoc === 'privacy' && (
@@ -395,7 +489,7 @@ export function SettingsView({
             <button
               type="button"
               onClick={() => setActiveInfoDoc(null)}
-              className="w-full min-h-[44px] rounded-xl bg-blue-600 hover:bg-blue-500 text-sm font-semibold text-white cursor-pointer"
+              className="w-full min-h-[46px] rounded-xl btn-arena-primary text-sm font-semibold text-white cursor-pointer"
             >
               Close
             </button>

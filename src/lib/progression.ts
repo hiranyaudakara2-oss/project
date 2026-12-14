@@ -106,8 +106,8 @@ export function getPlayerAchievements(profile: UserPublic): AchievementBadge[] {
     {
       id: 'ranked-ready',
       title: 'Ranked Contender',
-      description: 'Reach Level 3 to unlock Ranked Arena',
-      unlocked: profile.level >= 3,
+      description: 'Compete in the Ranked Arena',
+      unlocked: profile.gamesPlayed >= 1,
     },
     {
       id: 'sharpshooter',

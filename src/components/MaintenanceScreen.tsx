@@ -1,5 +1,6 @@
 import { ShieldAlert, Wrench } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useIsDesktopDevice } from '../lib/device';
 import { BRAND_LOGO_URL } from '../lib/progression';
 
 interface MaintenanceScreenProps {
@@ -8,11 +9,12 @@ interface MaintenanceScreenProps {
 
 export function MaintenanceScreen({ onOpenAdmin }: MaintenanceScreenProps) {
   const { appSettings, isAdmin, logout } = useAuth();
+  const isDesktop = useIsDesktopDevice();
 
   return (
-    <div className="min-h-screen bg-[#070B14] text-slate-100 flex items-center justify-center p-6">
-      <div className="w-full max-w-lg rounded-3xl bg-[#0D1323] border border-slate-800 p-8 text-center space-y-6 shadow-2xl">
-        <div className="mx-auto w-20 h-20 rounded-2xl overflow-hidden border border-blue-500/30 shadow-lg">
+    <div className="min-h-screen arena-backdrop text-slate-100 flex items-center justify-center p-6">
+      <div className="w-full max-w-lg glass-panel-accent rounded-3xl p-8 text-center space-y-6">
+        <div className="mx-auto w-20 h-20 rounded-2xl overflow-hidden border border-cyan-400/35 bg-[#0B1221] shadow-[0_0_24px_rgba(6,182,212,0.22)]">
           <img
             src={BRAND_LOGO_URL}
             alt="TECH QUIZ ARENA Logo"
@@ -21,27 +23,27 @@ export function MaintenanceScreen({ onOpenAdmin }: MaintenanceScreenProps) {
           />
         </div>
 
-        <div className="inline-flex items-center gap-2 text-amber-400 text-xs font-semibold tracking-wide uppercase">
+        <div className="inline-flex items-center gap-2 text-amber-400 text-xs font-semibold tracking-wider uppercase">
           <Wrench className="w-4 h-4" />
           <span>Scheduled Maintenance</span>
         </div>
 
         <div className="space-y-2">
           <h1 className="font-display text-2xl sm:text-3xl font-bold text-white">
-            TECH QUIZ ARENA
+            TECH QUIZ <span className="text-cyan-400">ARENA</span>
           </h1>
           <p className="text-sm text-slate-300 leading-relaxed">
             {appSettings.maintenanceMessage ||
-              'The Arena is temporarily offline for upgrades. Please check back soon.'}
+              'The Arena is temporarily offline for upgrades. Please check back shortly.'}
           </p>
         </div>
 
         <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
-          {isAdmin && (
+          {isAdmin && isDesktop && (
             <button
               type="button"
               onClick={onOpenAdmin}
-              className="inline-flex items-center gap-2 rounded-xl bg-blue-600 hover:bg-blue-500 px-5 py-2.5 text-sm font-semibold text-white transition-colors min-h-[44px]"
+              className="inline-flex items-center gap-2 rounded-xl btn-arena-primary px-5 py-2.5 text-sm font-semibold text-white min-h-[44px] cursor-pointer"
             >
               <ShieldAlert className="w-4 h-4" />
               Open Admin Console
@@ -49,8 +51,8 @@ export function MaintenanceScreen({ onOpenAdmin }: MaintenanceScreenProps) {
           )}
           <button
             type="button"
-            onClick={logout}
-            className="rounded-xl border border-slate-700 hover:border-slate-600 px-4 py-2.5 text-sm font-medium text-slate-300 hover:text-white transition-colors min-h-[44px]"
+            onClick={() => void logout()}
+            className="rounded-xl glass-panel hover:border-white/20 px-5 py-2.5 text-sm font-medium text-slate-300 hover:text-white transition-colors min-h-[44px] cursor-pointer"
           >
             Sign Out
           </button>
