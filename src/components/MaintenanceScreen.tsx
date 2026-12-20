@@ -43,7 +43,7 @@ export function MaintenanceScreen({ onOpenAdmin }: MaintenanceScreenProps) {
             <button
               type="button"
               onClick={onOpenAdmin}
-              className="inline-flex items-center gap-2 rounded-xl btn-arena-primary px-5 py-2.5 text-sm font-semibold text-white min-h-[44px] cursor-pointer"
+              className="hidden lg:inline-flex items-center gap-2 rounded-xl btn-arena-primary px-5 py-2.5 text-sm font-semibold text-white min-h-[44px] cursor-pointer active:scale-[0.96] transition-transform"
             >
               <ShieldAlert className="w-4 h-4" />
               Open Admin Console

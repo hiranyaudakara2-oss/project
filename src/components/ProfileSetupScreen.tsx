@@ -141,7 +141,7 @@ export function ProfileSetupScreen() {
         dailyStreak: 0,
         lastDailyChallengeDate: getTodayKey(new Date(0)),
         soundEnabled: true,
-        musicEnabled: false,
+        musicEnabled: true,
         notificationsEnabled: true,
         isSuspended: false,
         createdAt: serverTimestamp(),
@@ -216,11 +216,11 @@ export function ProfileSetupScreen() {
   ];
 
   return (
-    <div className="min-h-screen arena-backdrop text-slate-100 py-8 px-4 sm:px-6 flex items-center justify-center">
+    <div className="h-[100dvh] scroll-inner md:h-auto md:min-h-screen md:overflow-visible arena-backdrop text-slate-100 py-5 pb-safe px-3 sm:py-8 sm:px-6 flex flex-col md:items-center md:justify-center">
       <motion.div
         initial={{ opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}
-        className="w-full max-w-2xl glass-panel-accent rounded-3xl p-6 sm:p-8 space-y-6"
+        className="w-full max-w-2xl mx-auto my-auto glass-panel-accent rounded-3xl p-5 sm:p-8 space-y-5 sm:space-y-6"
       >
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.08] pb-5">
           <div>

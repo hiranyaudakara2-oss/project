@@ -5,27 +5,63 @@ import {
   GoogleAuthProvider,
   setPersistence,
 } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  type Firestore,
+} from 'firebase/firestore';
 import fallbackFirebaseConfig from '../../firebase-applet-config.json';
 
+function cleanConfigValue(value: string | undefined): string {
+  return (value ?? '').trim();
+}
+
 export const firebaseConfig = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || fallbackFirebaseConfig.apiKey,
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || fallbackFirebaseConfig.authDomain,
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || fallbackFirebaseConfig.projectId,
-  storageBucket:
-    import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || fallbackFirebaseConfig.storageBucket,
-  messagingSenderId:
+  apiKey: cleanConfigValue(import.meta.env.VITE_FIREBASE_API_KEY || fallbackFirebaseConfig.apiKey),
+  authDomain: cleanConfigValue(
+    import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || fallbackFirebaseConfig.authDomain
+  ),
+  projectId: cleanConfigValue(
+    import.meta.env.VITE_FIREBASE_PROJECT_ID || fallbackFirebaseConfig.projectId
+  ),
+  storageBucket: cleanConfigValue(
+    import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || fallbackFirebaseConfig.storageBucket
+  ),
+  messagingSenderId: cleanConfigValue(
     import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID ||
-    fallbackFirebaseConfig.messagingSenderId,
-  appId: import.meta.env.VITE_FIREBASE_APP_ID || fallbackFirebaseConfig.appId,
-  firestoreDatabaseId:
-    import.meta.env.VITE_FIREBASE_DATABASE_ID || fallbackFirebaseConfig.firestoreDatabaseId,
+      fallbackFirebaseConfig.messagingSenderId
+  ),
+  appId: cleanConfigValue(import.meta.env.VITE_FIREBASE_APP_ID || fallbackFirebaseConfig.appId),
+  firestoreDatabaseId: cleanConfigValue(
+    import.meta.env.VITE_FIREBASE_DATABASE_ID || fallbackFirebaseConfig.firestoreDatabaseId
+  ),
 };
 
+const hasValidConfig = Boolean(
+  firebaseConfig.apiKey && firebaseConfig.projectId && firebaseConfig.appId
+);
+
 const app = initializeApp(firebaseConfig);
-export const db = firebaseConfig.firestoreDatabaseId
-  ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
-  : getFirestore(app);
+
+function initFirestoreClient(): Firestore {
+  const databaseId = firebaseConfig.firestoreDatabaseId || undefined;
+  try {
+    return initializeFirestore(
+      app,
+      {
+        experimentalAutoDetectLongPolling: true,
+        ignoreUndefinedProperties: true,
+      },
+      databaseId
+    );
+  } catch {
+    return databaseId ? getFirestore(app, databaseId) : getFirestore(app);
+  }
+}
+
+export const db = initFirestoreClient();
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -86,12 +122,39 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+function isOfflineError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+  return message.includes('the client is offline') || message.includes('unavailable');
+}
+
 async function testConnection() {
+  if (!hasValidConfig) {
+    console.error('Please check your Firebase configuration.');
+    return;
+  }
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    console.warn('Device appears offline; Firestore will sync automatically once reconnected.');
+    return;
+  }
+
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+    if (!isOfflineError(error)) {
+      return;
+    }
+
+    // Allow long-polling auto-detection to settle before reporting connectivity issues.
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    try {
+      await getDocFromServer(doc(db, 'test', 'connection'));
+    } catch (retryError) {
+      if (isOfflineError(retryError)) {
+        console.warn(
+          'Unable to reach Cloud Firestore right now. Continuing in offline mode until the network or firewall allows access to firestore.googleapis.com.'
+        );
+      }
     }
   }
 }

@@ -9,13 +9,9 @@ export function checkIsDesktopDevice(): boolean {
     );
   const isIpadDesktopMode =
     window.navigator.platform === 'MacIntel' && window.navigator.maxTouchPoints > 1;
-  const hasFinePointer =
-    typeof window.matchMedia === 'function'
-      ? window.matchMedia('(pointer: fine)').matches
-      : true;
   const isWideViewport = window.innerWidth >= 1024;
 
-  return !isMobileOrTabletUa && !isIpadDesktopMode && hasFinePointer && isWideViewport;
+  return !isMobileOrTabletUa && !isIpadDesktopMode && isWideViewport;
 }
 
 export function useIsDesktopDevice(): boolean {

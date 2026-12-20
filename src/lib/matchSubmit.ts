@@ -9,6 +9,7 @@ import {
   getMonthlyResetKey,
   getTodayKey,
   getWeeklyResetKey,
+  WEEKLY_RANKED_LIMIT,
 } from './progression';
 import type { Difficulty, Question, UserPublic } from '../types/arena';
 
@@ -18,10 +19,20 @@ export interface VerifiedMatchResult {
   totalQuestions: number;
   accuracy: number;
   xpEarned: number;
+  streakBonusXp: number;
+  bestStreak: number;
   rankPointsEarned: number;
   timeSpentSec: number;
   serverVerified: boolean;
   verificationSignature: string;
+}
+
+export function getStreakBonusForHit(streak: number): number {
+  if (streak < 2) return 0;
+  if (streak === 2) return 5;
+  if (streak === 3) return 10;
+  if (streak === 4) return 15;
+  return 20;
 }
 
 function encodeBase64Url(input: string): string {
@@ -81,6 +92,7 @@ export async function validateAndPersistMatch(params: {
   difficulty?: Difficulty;
   isDailyChallenge?: boolean;
   eventId?: string;
+  serverNowMs?: number;
   onGuestProfileUpdate?: (nextProfile: UserPublic) => void;
 }): Promise<VerifiedMatchResult> {
   const parts = params.matchToken.split('.');
@@ -102,12 +114,20 @@ export async function validateAndPersistMatch(params: {
   const totalQuestions = session.questions.length;
   let score = 0;
   let baseQuestionXp = 0;
+  let runningStreak = 0;
+  let bestStreak = 0;
+  let streakBonusXp = 0;
 
   for (let i = 0; i < totalQuestions; i++) {
     const selected = Number(params.answers[i]);
     if (Number.isInteger(selected) && selected === session.questions[i].correctIndex) {
       score += 1;
       baseQuestionXp += session.questions[i].xpValue;
+      runningStreak += 1;
+      if (runningStreak > bestStreak) bestStreak = runningStreak;
+      streakBonusXp += getStreakBonusForHit(runningStreak);
+    } else {
+      runningStreak = 0;
     }
   }
 
@@ -117,7 +137,9 @@ export async function validateAndPersistMatch(params: {
   const accuracyBonus = accuracy >= 80 ? 30 : accuracy >= 50 ? 15 : 0;
   const dailyBonus = params.isDailyChallenge === true && score >= Math.ceil(totalQuestions * 0.5) ? 40 : 0;
 
-  let xpEarned = Math.round(baseQuestionXp * diffMult + completionBonus + accuracyBonus + dailyBonus);
+  let xpEarned = Math.round(
+    baseQuestionXp * diffMult + completionBonus + accuracyBonus + dailyBonus + streakBonusXp
+  );
   xpEarned = Math.min(session.mode === 'event' ? 600 : 500, Math.max(10, xpEarned));
 
   let rankPointsEarned = 0;
@@ -137,6 +159,8 @@ export async function validateAndPersistMatch(params: {
     totalQuestions,
     accuracy,
     xpEarned,
+    streakBonusXp,
+    bestStreak,
     rankPointsEarned,
     timeSpentSec: Math.max(1, Math.min(3600, Math.round(Number(params.timeSpentSec) || 1))),
     serverVerified: true,
@@ -144,12 +168,25 @@ export async function validateAndPersistMatch(params: {
   };
 
   const { profile } = params;
-  const currentWeek = getWeeklyResetKey();
-  const currentMonth = getMonthlyResetKey();
-  const today = getTodayKey();
+  const knownUpdatedMs =
+    typeof profile.updatedAt?.toMillis === 'function' ? profile.updatedAt.toMillis() : 0;
+  const effectiveNowMs = Math.max(params.serverNowMs ?? Date.now(), knownUpdatedMs);
+  const effectiveDate = new Date(effectiveNowMs);
+
+  const currentWeek = getWeeklyResetKey(effectiveDate);
+  const currentMonth = getMonthlyResetKey(effectiveDate);
+  const today = getTodayKey(effectiveDate);
 
   const isSameWeek = profile.weeklyResetKey === currentWeek;
   const isSameMonth = profile.monthlyResetKey === currentMonth;
+
+  const baseWeeklyPoints = isSameWeek ? profile.weeklyRankPoints : 0;
+  const baseWeeklyMatches = isSameWeek ? profile.weeklyMatchesPlayed : 0;
+  const baseMonthlyPoints = isSameMonth ? profile.monthlyRankPoints : 0;
+
+  if (params.mode === 'ranked' && baseWeeklyMatches >= WEEKLY_RANKED_LIMIT) {
+    throw new Error('Weekly ranked limit reached (3/3 matches used). Come back after the weekly reset or play Normal Mode.');
+  }
 
   const nextXp = profile.xp + verified.xpEarned;
   const levelInfo = computeLevelState(nextXp);
@@ -161,15 +198,13 @@ export async function validateAndPersistMatch(params: {
   const nextAccuracy =
     nextTotalAnswered > 0 ? Math.round((nextCorrect / nextTotalAnswered) * 100) : 0;
 
-  const baseWeeklyPoints = isSameWeek ? profile.weeklyRankPoints : 0;
-  const baseWeeklyMatches = isSameWeek ? profile.weeklyMatchesPlayed : 0;
-  const baseMonthlyPoints = isSameMonth ? profile.monthlyRankPoints : 0;
-
   const nextRankPoints = profile.rankPoints + verified.rankPointsEarned;
   const nextWeeklyRankPoints = baseWeeklyPoints + verified.rankPointsEarned;
   const nextMonthlyRankPoints = baseMonthlyPoints + verified.rankPointsEarned;
   const nextWeeklyMatches =
-    params.mode === 'ranked' ? Math.min(3, baseWeeklyMatches + 1) : baseWeeklyMatches;
+    params.mode === 'ranked'
+      ? Math.min(WEEKLY_RANKED_LIMIT, baseWeeklyMatches + 1)
+      : baseWeeklyMatches;
 
   const didDailyToday =
     params.isDailyChallenge && profile.lastDailyChallengeDate !== today;

@@ -3,7 +3,6 @@ import { motion } from 'motion/react';
 import {
   Award,
   Bell,
-  ChevronRight,
   Flame,
   Gamepad2,
   Target,
@@ -12,15 +11,13 @@ import {
 } from 'lucide-react';
 import {
   collection,
-  doc,
   limit,
   onSnapshot,
   query,
-  serverTimestamp,
-  setDoc,
   where,
 } from 'firebase/firestore';
 import { useAuth } from '../context/AuthContext';
+import { useServerNow } from '../hooks/useServerNow';
 import { auth, db } from '../lib/firebase';
 import { arenaAudio } from '../lib/audio';
 import {
@@ -28,7 +25,7 @@ import {
   getPlayerAchievements,
   getRankTier,
   getTodayKey,
-  getWeeklyResetKey,
+  getWeeklyRankedQuota,
   HERO_BANNER_URL,
 } from '../lib/progression';
 import type { ArenaNotification, NormalMatch, RankedMatch } from '../types/arena';
@@ -37,52 +34,50 @@ import { PWAInstallBanner } from './PWAInstallButton';
 interface HomeDashboardProps {
   onNavigateModes: () => void;
   onLaunchDailyChallenge: () => void;
+  notifications: ArenaNotification[];
+  readIds: Set<string>;
+  unreadCount: number;
+  onMarkRead: (notifId: string) => Promise<void>;
+  focusAlertsToken?: number;
 }
 
 export function HomeDashboard({
   onNavigateModes,
-  onLaunchDailyChallenge,
+  notifications,
+  readIds,
+  unreadCount,
+  onMarkRead,
+  focusAlertsToken = 0,
 }: HomeDashboardProps) {
-  const { profile, appSettings } = useAuth();
+  const { profile } = useAuth();
+  const serverNowMs = useServerNow({
+    minKnownTimestampMs:
+      typeof profile?.updatedAt?.toMillis === 'function' ? profile.updatedAt.toMillis() : 0,
+    tickMs: 15000,
+  });
   const [recentNormal, setRecentNormal] = useState<NormalMatch[]>([]);
   const [recentRanked, setRecentRanked] = useState<RankedMatch[]>([]);
-  const [notifications, setNotifications] = useState<ArenaNotification[]>([]);
-  const [readIds, setReadIds] = useState<Set<string>>(new Set());
   const [loadingFeed, setLoadingFeed] = useState(true);
+  const [mobileTab, setMobileTab] = useState<'alerts' | 'badges' | 'history'>('alerts');
+
+  useEffect(() => {
+    if (focusAlertsToken > 0) {
+      setMobileTab('alerts');
+    }
+  }, [focusAlertsToken]);
 
   useEffect(() => {
     if (!profile) return;
 
-    // 1. Live Admin Announcements (Real-time sync across all users)
-    const unsubNotifs = onSnapshot(
-      query(
-        collection(db, 'notifications'),
-        where('isPublished', '==', true),
-        limit(25)
-      ),
-      (snap) => {
-        const nowMs = Date.now();
-        setNotifications(
-          snap.docs
-            .map((d) => ({ id: d.id, ...(d.data() as Omit<ArenaNotification, 'id'>) }))
-            .filter((n) => !n.expiresAt || n.expiresAt.toMillis() > nowMs)
-            .sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0))
-            .slice(0, 5)
-        );
-        setLoadingFeed(false);
-      },
-      () => {
-        setLoadingFeed(false);
-      }
-    );
-
     if (!auth.currentUser) {
       setRecentNormal([]);
       setRecentRanked([]);
-      return () => unsubNotifs();
+      setLoadingFeed(false);
+      return;
     }
 
-    // 2. Live Match History & Read Notification Markers
+    // Live Match History
+    setLoadingFeed(false);
     const unsubNorm = onSnapshot(
       query(
         collection(db, 'normalMatches'),
@@ -117,22 +112,9 @@ export function HomeDashboard({
       () => {}
     );
 
-    const unsubRead = onSnapshot(
-      query(
-        collection(db, 'users', profile.uid, 'readNotifications'),
-        limit(30)
-      ),
-      (snap) => {
-        setReadIds(new Set(snap.docs.map((d) => d.id)));
-      },
-      () => {}
-    );
-
     return () => {
-      unsubNotifs();
       unsubNorm();
       unsubRank();
-      unsubRead();
     };
   }, [profile]);
 
@@ -141,24 +123,15 @@ export function HomeDashboard({
   const levelState = computeLevelState(profile.xp);
   const rankTier = getRankTier(profile.rankPoints);
   const achievements = getPlayerAchievements(profile);
-  const currentWeek = getWeeklyResetKey();
-  const weeklyMatchesUsed =
-    profile.weeklyResetKey === currentWeek ? profile.weeklyMatchesPlayed : 0;
+  const quota = getWeeklyRankedQuota(profile, serverNowMs);
+  const weeklyMatchesUsed = quota.used;
   const weeklyRankPoints =
-    profile.weeklyResetKey === currentWeek ? profile.weeklyRankPoints : 0;
-  const dailyDoneToday = profile.lastDailyChallengeDate === getTodayKey();
+    profile.weeklyResetKey === quota.currentWeekKey ? profile.weeklyRankPoints : 0;
+  const dailyDoneToday = profile.lastDailyChallengeDate === getTodayKey(new Date(serverNowMs));
 
   const handleMarkRead = async (notifId: string) => {
     if (readIds.has(notifId)) return;
-    setReadIds((prev) => new Set(prev).add(notifId));
-    if (!auth.currentUser) return;
-    try {
-      await setDoc(doc(db, 'users', profile.uid, 'readNotifications', notifId), {
-        readAt: serverTimestamp(),
-      });
-    } catch {
-      // ignore non-critical read marker failure
-    }
+    await onMarkRead(notifId);
   };
 
   const combinedHistory = [
@@ -185,16 +158,18 @@ export function HomeDashboard({
     .slice(0, 6);
 
   return (
-    <div className="space-y-6">
+    <div className="h-full flex flex-col min-h-0 gap-2.5 md:h-auto md:block md:space-y-6">
       {/* Mobile Native App Install Banner */}
-      <PWAInstallBanner />
+      <div className="shrink-0 empty:hidden">
+        <PWAInstallBanner />
+      </div>
 
       {/* Player Identity & XP Progress Hero Card */}
       <motion.section
         initial={{ opacity: 0, y: 8 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
-        className="relative overflow-hidden rounded-3xl glass-panel-accent p-5 sm:p-7"
+        className="shrink-0 relative overflow-hidden rounded-2xl md:rounded-3xl glass-panel-accent p-3.5 sm:p-7"
       >
         <img
           src={HERO_BANNER_URL}
@@ -204,9 +179,9 @@ export function HomeDashboard({
         />
         <div className="absolute inset-0 bg-gradient-to-r from-[#070B14]/95 via-[#0B1221]/88 to-[#0B1221]/70 pointer-events-none" />
 
-        <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-          <div className="flex items-center gap-4 sm:gap-5">
-            <div className="relative w-16 h-16 sm:w-20 sm:h-20 rounded-2xl overflow-hidden border-2 border-cyan-400/55 bg-[#070B14] shadow-[0_0_24px_rgba(6,182,212,0.28)] shrink-0">
+        <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-3 md:gap-6">
+          <div className="flex items-center gap-3 sm:gap-5">
+            <div className="relative w-12 h-12 sm:w-20 sm:h-20 rounded-xl sm:rounded-2xl overflow-hidden border-2 border-cyan-400/55 bg-[#070B14] shadow-[0_0_24px_rgba(6,182,212,0.28)] shrink-0">
               <img
                 src={profile.avatarUrl}
                 alt={profile.displayName}
@@ -214,8 +189,8 @@ export function HomeDashboard({
                 className="w-full h-full object-cover"
               />
             </div>
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs text-slate-400">
                 <span className="font-mono-num text-cyan-300 font-semibold">
                   ID {profile.playerId}
                 </span>
@@ -224,13 +199,13 @@ export function HomeDashboard({
                   {rankTier.name}
                 </span>
               </div>
-              <h1 className="font-display text-xl sm:text-3xl font-extrabold text-white truncate mt-0.5 tracking-tight">
+              <h1 className="font-display text-lg sm:text-3xl font-extrabold text-white truncate mt-0.5 tracking-tight">
                 {profile.displayName}
               </h1>
-              <div className="mt-1.5 flex flex-wrap items-center gap-3 text-xs text-slate-300 font-mono-num">
-                <span>Level {levelState.level}</span>
+              <div className="mt-0.5 sm:mt-1.5 flex flex-wrap items-center gap-2 sm:gap-3 text-[11px] sm:text-xs text-slate-300 font-mono-num">
+                <span>Lv.{levelState.level}</span>
                 <span aria-hidden="true" className="text-slate-600">/</span>
-                <span>{profile.xp.toLocaleString()} Total XP</span>
+                <span>{profile.xp.toLocaleString()} XP</span>
                 <span aria-hidden="true" className="text-slate-600">/</span>
                 <span className="text-cyan-300">{profile.rankPoints} RP</span>
               </div>
@@ -238,17 +213,17 @@ export function HomeDashboard({
           </div>
 
           {/* Animated XP Progress + Quick Play */}
-          <div className="w-full lg:max-w-sm space-y-3.5">
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-xs">
+          <div className="w-full lg:max-w-sm space-y-2.5 sm:space-y-3.5">
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[11px] sm:text-xs">
                 <span className="text-slate-300 font-medium">
-                  Progress to Level {levelState.level + 1}
+                  Next: Level {levelState.level + 1}
                 </span>
                 <span className="font-mono-num text-cyan-300">
                   {levelState.currentLevelXp} / {levelState.nextLevelXp} XP
                 </span>
               </div>
-              <div className="h-2.5 w-full rounded-full glass-inset overflow-hidden">
+              <div className="h-2 sm:h-2.5 w-full rounded-full glass-inset overflow-hidden">
                 <motion.div
                   initial={{ width: 0 }}
                   animate={{ width: `${levelState.progressPct}%` }}
@@ -264,7 +239,7 @@ export function HomeDashboard({
                 arenaAudio.playClick();
                 onNavigateModes();
               }}
-              className="w-full min-h-[48px] flex items-center justify-center gap-2 rounded-xl btn-arena-primary text-sm font-semibold text-white cursor-pointer"
+              className="w-full min-h-[44px] sm:min-h-[48px] flex items-center justify-center gap-2 rounded-xl btn-arena-primary text-xs sm:text-sm font-semibold text-white cursor-pointer"
             >
               <Gamepad2 className="w-4 h-4" />
               <span>Play Arena Modes</span>
@@ -273,105 +248,125 @@ export function HomeDashboard({
         </div>
       </motion.section>
 
-      {/* Core Stats Strip */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <div className="glass-panel rounded-2xl p-4 sm:p-5">
-          <div className="flex items-center justify-between text-xs text-slate-400">
-            <span className="font-medium">Games Played</span>
-            <div className="w-8 h-8 rounded-lg bg-cyan-500/12 border border-cyan-400/20 flex items-center justify-center">
-              <Gamepad2 className="w-4 h-4 text-cyan-400" />
+      {/* Core Stats Strip (Swipeable compact row on mobile, 4-col grid on desktop) */}
+      <section className="shrink-0 flex md:grid md:grid-cols-2 lg:grid-cols-4 gap-2 md:gap-3.5 snap-x-carousel md:overflow-visible">
+        <div className="glass-panel rounded-2xl p-2.5 sm:p-5 shrink-0 min-w-[126px] md:min-w-0 snap-start">
+          <div className="flex items-center justify-between text-[11px] sm:text-xs text-slate-400 gap-2">
+            <span className="font-medium truncate">Games</span>
+            <div className="w-6 h-6 sm:w-8 sm:h-8 rounded-lg bg-cyan-500/12 border border-cyan-400/20 flex items-center justify-center shrink-0">
+              <Gamepad2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-cyan-400" />
             </div>
           </div>
-          <div className="font-mono-num text-2xl sm:text-3xl font-bold text-white mt-2">
+          <div className="font-mono-num text-lg sm:text-3xl font-bold text-white mt-1 sm:mt-2">
             {profile.gamesPlayed}
           </div>
-          <div className="text-xs text-slate-400 mt-1 font-mono-num">
+          <div className="text-[10px] sm:text-xs text-slate-400 sm:mt-1 font-mono-num">
             {profile.gamesWon} Wins
           </div>
         </div>
 
-        <div className="glass-panel rounded-2xl p-4 sm:p-5">
-          <div className="flex items-center justify-between text-xs text-slate-400">
-            <span className="font-medium">Accuracy</span>
-            <div className="w-8 h-8 rounded-lg bg-emerald-500/12 border border-emerald-400/20 flex items-center justify-center">
-              <Target className="w-4 h-4 text-emerald-400" />
+        <div className="glass-panel rounded-2xl p-2.5 sm:p-5 shrink-0 min-w-[126px] md:min-w-0 snap-start">
+          <div className="flex items-center justify-between text-[11px] sm:text-xs text-slate-400 gap-2">
+            <span className="font-medium truncate">Accuracy</span>
+            <div className="w-6 h-6 sm:w-8 sm:h-8 rounded-lg bg-emerald-500/12 border border-emerald-400/20 flex items-center justify-center shrink-0">
+              <Target className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-400" />
             </div>
           </div>
-          <div className="font-mono-num text-2xl sm:text-3xl font-bold text-emerald-400 mt-2">
+          <div className="font-mono-num text-lg sm:text-3xl font-bold text-emerald-400 mt-1 sm:mt-2">
             {profile.accuracy}%
           </div>
-          <div className="text-xs text-slate-400 mt-1 font-mono-num">
+          <div className="text-[10px] sm:text-xs text-slate-400 sm:mt-1 font-mono-num">
             {profile.correctAnswers} Correct
           </div>
         </div>
 
-        <div className="glass-panel rounded-2xl p-4 sm:p-5">
-          <div className="flex items-center justify-between text-xs text-slate-400">
-            <span className="font-medium">Weekly Rank</span>
-            <div className="w-8 h-8 rounded-lg bg-amber-500/12 border border-amber-400/20 flex items-center justify-center">
-              <Trophy className="w-4 h-4 text-amber-400" />
+        <div className="glass-panel rounded-2xl p-2.5 sm:p-5 shrink-0 min-w-[126px] md:min-w-0 snap-start">
+          <div className="flex items-center justify-between text-[11px] sm:text-xs text-slate-400 gap-2">
+            <span className="font-medium truncate">Weekly RP</span>
+            <div className="w-6 h-6 sm:w-8 sm:h-8 rounded-lg bg-amber-500/12 border border-amber-400/20 flex items-center justify-center shrink-0">
+              <Trophy className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-400" />
             </div>
           </div>
-          <div className="font-mono-num text-2xl sm:text-3xl font-bold text-amber-300 mt-2">
-            {weeklyRankPoints} RP
+          <div className="font-mono-num text-lg sm:text-3xl font-bold text-amber-300 mt-1 sm:mt-2">
+            {weeklyRankPoints}
           </div>
-          <div className="text-xs text-slate-400 mt-1 font-mono-num">
-            {weeklyMatchesUsed}/3 Weekly Matches
+          <div className="text-[10px] sm:text-xs text-slate-400 sm:mt-1 font-mono-num">
+            {weeklyMatchesUsed}/{quota.limit} Matches
           </div>
         </div>
 
-        <div className="glass-panel rounded-2xl p-4 sm:p-5">
-          <div className="flex items-center justify-between text-xs text-slate-400">
-            <span className="font-medium">Daily Streak</span>
-            <div className="w-8 h-8 rounded-lg bg-blue-500/12 border border-blue-400/20 flex items-center justify-center">
-              <Flame className="w-4 h-4 text-blue-400" />
+        <div className="glass-panel rounded-2xl p-2.5 sm:p-5 shrink-0 min-w-[126px] md:min-w-0 snap-start">
+          <div className="flex items-center justify-between text-[11px] sm:text-xs text-slate-400 gap-2">
+            <span className="font-medium truncate">Streak</span>
+            <div className="w-6 h-6 sm:w-8 sm:h-8 rounded-lg bg-blue-500/12 border border-blue-400/20 flex items-center justify-center shrink-0">
+              <Flame className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-blue-400" />
             </div>
           </div>
-          <div className="font-mono-num text-2xl sm:text-3xl font-bold text-blue-300 mt-2">
-            {profile.dailyStreak} Days
+          <div className="font-mono-num text-lg sm:text-3xl font-bold text-blue-300 mt-1 sm:mt-2">
+            {profile.dailyStreak}d
           </div>
-          <div className="text-xs text-slate-400 mt-1">
-            {dailyDoneToday ? 'Completed today' : 'Ready to claim'}
+          <div className="text-[10px] sm:text-xs text-slate-400 sm:mt-1 truncate">
+            {dailyDoneToday ? 'Done today' : 'Ready now'}
           </div>
         </div>
       </section>
 
-      {/* Daily Challenge + Achievements + Announcements + Recent History */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <div className="lg:col-span-5 space-y-5">
-          {/* Daily Challenge Card */}
-          <div className="glass-panel-accent rounded-3xl p-5 sm:p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-cyan-400 uppercase tracking-wider">
-                Daily Challenge
-              </span>
-              <span className="font-mono-num text-xs font-semibold text-amber-300">
-                +40 Bonus XP
-              </span>
-            </div>
-            <div>
-              <h2 className="font-display text-xl font-bold text-white">
-                {appSettings.dailyChallengeTitle || 'Daily Tech Sprint'}
-              </h2>
-              <p className="text-xs text-slate-400 leading-relaxed mt-1.5">
-                Score at least 50% in today&apos;s 10-question featured sprint to extend your streak and earn bonus XP.
-              </p>
-            </div>
+      {/* Mobile Segmented Control (No-scroll tab switcher) */}
+      <div
+        role="tablist"
+        aria-label="Dashboard sections"
+        className="md:hidden shrink-0 grid grid-cols-3 gap-1 p-1 rounded-2xl glass-panel"
+      >
+        {(
+          [
+            { id: 'alerts', label: unreadCount > 0 ? `Alerts (${unreadCount})` : 'Alerts' },
+            { id: 'badges', label: 'Badges' },
+            { id: 'history', label: 'History' },
+          ] as const
+        ).map((tab) => {
+          const active = mobileTab === tab.id;
+          return (
             <button
+              key={tab.id}
               type="button"
+              role="tab"
+              aria-selected={active}
               onClick={() => {
                 arenaAudio.playClick();
-                onLaunchDailyChallenge();
+                setMobileTab(tab.id);
               }}
-              className="w-full min-h-[46px] flex items-center justify-between rounded-xl bg-cyan-500/14 hover:bg-cyan-500/24 border border-cyan-400/35 px-4 py-3 text-sm font-semibold text-cyan-100 transition-colors cursor-pointer"
+              className={`min-h-[38px] rounded-xl text-[11px] font-semibold transition-all active:scale-95 cursor-pointer whitespace-nowrap px-1 inline-flex items-center justify-center gap-1.5 ${
+                active
+                  ? 'btn-arena-primary text-white'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
             >
-              <span>{dailyDoneToday ? 'Play Practice Sprint' : 'Start Daily Challenge'}</span>
-              <ChevronRight className="w-4 h-4 text-cyan-300" />
+              <span>{tab.label}</span>
+              {tab.id === 'alerts' && unreadCount > 0 && (
+                <span aria-hidden="true" className="relative flex h-2 w-2 shrink-0">
+                  <span className="arena-dot-ping absolute inline-flex h-full w-full rounded-full bg-cyan-300 opacity-80" />
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-cyan-300" />
+                </span>
+              )}
             </button>
-          </div>
+          );
+        })}
+      </div>
+
+      {/* Achievements + Announcements + Recent History */}
+      <div className="flex-1 min-h-0 scroll-inner md:overflow-visible grid grid-cols-1 lg:grid-cols-12 gap-3 md:gap-5">
+        <div
+          className={`lg:col-span-5 space-y-3 md:space-y-5 ${
+            mobileTab === 'badges' ? 'block' : 'hidden md:block'
+          }`}
+        >
 
           {/* Achievements */}
-          <div className="glass-panel rounded-3xl p-5 sm:p-6 space-y-4">
+          <div
+            className={`glass-panel rounded-2xl md:rounded-3xl p-4 sm:p-6 space-y-3 md:space-y-4 ${
+              mobileTab === 'badges' ? 'block' : 'hidden md:block'
+            }`}
+          >
             <div className="flex items-center justify-between">
               <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
                 <Award className="w-4 h-4 text-cyan-400" />
@@ -381,21 +376,21 @@ export function HomeDashboard({
                 {achievements.filter((a) => a.unlocked).length}/{achievements.length}
               </span>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-2 sm:grid-cols-2 gap-2">
               {achievements.map((ach) => (
                 <div
                   key={ach.id}
-                  className={`rounded-xl border p-3.5 transition-colors ${
+                  className={`rounded-xl border p-3 transition-colors ${
                     ach.unlocked
                       ? 'bg-cyan-500/10 border-cyan-400/35'
                       : 'glass-inset opacity-60'
                   }`}
                 >
-                  <div className="text-xs font-semibold text-white flex items-center justify-between gap-2">
+                  <div className="text-xs font-semibold text-white flex items-center justify-between gap-1.5">
                     <span className="truncate">{ach.title}</span>
                     {ach.unlocked && <Zap className="w-3.5 h-3.5 text-cyan-400 shrink-0" />}
                   </div>
-                  <div className="text-[11px] text-slate-400 mt-1 leading-snug">
+                  <div className="text-[11px] text-slate-400 mt-1 leading-snug line-clamp-2">
                     {ach.description}
                   </div>
                 </div>
@@ -404,16 +399,24 @@ export function HomeDashboard({
           </div>
         </div>
 
-        <div className="lg:col-span-7 space-y-5">
+        <div
+          className={`lg:col-span-7 space-y-3 md:space-y-5 ${
+            mobileTab === 'alerts' || mobileTab === 'history' ? 'block' : 'hidden md:block'
+          }`}
+        >
           {/* Live Announcements */}
-          <div className="glass-panel-accent rounded-3xl p-5 sm:p-6 space-y-4">
+          <div
+            className={`glass-panel-accent rounded-2xl md:rounded-3xl p-4 sm:p-6 space-y-3 md:space-y-4 ${
+              mobileTab === 'alerts' ? 'block' : 'hidden md:block'
+            }`}
+          >
             <div className="flex items-center justify-between">
               <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
                 <Bell className="w-4 h-4 text-cyan-400" />
                 Live Arena Announcements
               </h2>
               <span className="font-mono-num text-xs text-cyan-300">
-                {notifications.filter((n) => !readIds.has(n.id)).length} Unread
+                {unreadCount} Unread
               </span>
             </div>
 
@@ -430,7 +433,7 @@ export function HomeDashboard({
                       key={n.id}
                       type="button"
                       onClick={() => void handleMarkRead(n.id)}
-                      className={`w-full text-left py-3.5 first:pt-1 last:pb-1 transition-colors cursor-pointer rounded-xl px-3 -mx-3 ${
+                      className={`w-full text-left py-3 first:pt-1 last:pb-1 transition-colors cursor-pointer rounded-xl px-3 -mx-3 ${
                         isRead
                           ? 'hover:bg-white/[0.02]'
                           : 'bg-cyan-500/[0.08] hover:bg-cyan-500/[0.12]'
@@ -460,7 +463,11 @@ export function HomeDashboard({
           </div>
 
           {/* Recent Match History */}
-          <div className="glass-panel rounded-3xl p-5 sm:p-6 space-y-4">
+          <div
+            className={`glass-panel rounded-2xl md:rounded-3xl p-4 sm:p-6 space-y-3 md:space-y-4 ${
+              mobileTab === 'history' ? 'block' : 'hidden md:block'
+            }`}
+          >
             <h2 className="font-display text-base font-bold text-white">Recent Match History</h2>
             {loadingFeed ? (
               <div className="text-xs text-slate-400 py-4">Loading match history...</div>
@@ -473,7 +480,7 @@ export function HomeDashboard({
                 {combinedHistory.map((m) => (
                   <div
                     key={m.id}
-                    className="py-3 first:pt-0 last:pb-0 flex items-center justify-between gap-3"
+                    className="py-2.5 md:py-3 first:pt-0 last:pb-0 flex items-center justify-between gap-3"
                   >
                     <div className="min-w-0">
                       <div className="text-sm font-semibold text-white truncate">

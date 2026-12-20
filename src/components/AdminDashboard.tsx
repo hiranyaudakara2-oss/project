@@ -1,23 +1,28 @@
 import { useEffect, useMemo, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
   ArrowLeft,
   Bell,
   CalendarClock,
   CheckCircle2,
+  Clock,
   Crown,
   Database,
   Edit3,
   FileText,
   KeyRound,
   Layers,
+  LogOut,
   Monitor,
   Plus,
+  RotateCcw,
   Search,
   ShieldAlert,
   ShieldCheck,
   Tag,
   Trash2,
+  Trophy,
   Upload,
   Users,
   Wrench,
@@ -40,10 +45,21 @@ import {
   where,
 } from 'firebase/firestore';
 import { useAuth } from '../context/AuthContext';
+import { useServerNow } from '../hooks/useServerNow';
+import { arenaAudio } from '../lib/audio';
 import { useIsDesktopDevice } from '../lib/device';
+import {
+  buildResetProfileSnapshot,
+  resetAllPlayerRanks,
+  resetAllWeeklyRankedLimits,
+  resetUserWeeklyRankedLimit,
+  type RankResetScope,
+} from '../lib/adminRankReset';
+import { getWeeklyRankedQuota } from '../lib/progression';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { uploadImageToImgBB } from '../lib/imgbb';
 import { seedStarterArenaContent } from '../lib/seedStarterData';
+import { ResetRanksSheet } from './ResetRanksSheet';
 import type {
   AdminLog,
   AdminUserRecord,
@@ -72,23 +88,40 @@ type AdminTab =
 
 interface AdminDashboardProps {
   onExit: () => void;
+  onRanksReset?: (summary: string) => void;
+  onViewLeaderboard?: () => void;
 }
 
-export function AdminDashboard({ onExit }: AdminDashboardProps) {
+export function AdminDashboard({
+  onExit,
+  onRanksReset,
+  onViewLeaderboard,
+}: AdminDashboardProps) {
   const {
     firebaseUser,
+    profile,
     isAdmin,
     appSettings,
     authError,
     loginWithGoogle,
     loginWithEmail,
     logout,
+    refreshProfile,
+    updateLocalProfile,
   } = useAuth();
   const isDesktop = useIsDesktopDevice();
 
   const [tab, setTab] = useState<AdminTab>('maintenance');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [resetSheetOpen, setResetSheetOpen] = useState(false);
+  const [resetSheetScope, setResetSheetScope] = useState<RankResetScope>('ranked_only');
+  const [resettingRanks, setResettingRanks] = useState(false);
+  const [resettingQuotaUid, setResettingQuotaUid] = useState<string | null>(null);
+  const [resettingAllQuotas, setResettingAllQuotas] = useState(false);
+  const [confirmResetAllQuotas, setConfirmResetAllQuotas] = useState(false);
+  const serverNowMs = useServerNow({ tickMs: 15000 });
 
   // Email/Password Cloud Admin Login states
   const [adminEmail, setAdminEmail] = useState('');
@@ -199,7 +232,13 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
     setUpdAnnouncement(appSettings.updateAnnouncement);
   }, [appSettings]);
 
-  // Real-time onSnapshot listeners across Admin collections
+  useEffect(() => {
+    if (!toastMsg) return;
+    const timer = window.setTimeout(() => setToastMsg(null), 4500);
+    return () => window.clearTimeout(timer);
+  }, [toastMsg]);
+
+  // Real-time onSnapshot listeners across Admin collections (desktop/laptop only)
   useEffect(() => {
     if (!isAdmin || !isDesktop) return;
 
@@ -347,33 +386,38 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
     );
   }, [players, playerSearch]);
 
-  // --- 1. Strict Device Restriction Check (Desktop / Laptop Only) ---
+  // --- 0. Strict Desktop/Laptop Restriction (>= 1024px) ---
   if (!isDesktop) {
     return (
-      <div className="min-h-screen arena-backdrop text-slate-100 flex items-center justify-center p-6">
-        <div className="w-full max-w-md glass-panel-accent rounded-3xl p-7 text-center space-y-4">
+      <div className="h-[100dvh] overflow-hidden arena-backdrop text-slate-100 flex items-center justify-center p-5 pt-safe pb-safe">
+        <motion.div
+          initial={{ opacity: 0, scale: 0.94, y: 12 }}
+          animate={{ opacity: 1, scale: 1, y: 0 }}
+          transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+          className="w-full max-w-md glass-panel-accent rounded-3xl p-7 text-center space-y-4"
+        >
           <div className="mx-auto w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-400/35 flex items-center justify-center text-amber-400">
             <Monitor className="w-6 h-6" />
           </div>
           <h1 className="font-display text-lg font-bold text-white tracking-wide">
-            Admin Panel is only accessible from a Laptop or Desktop computer
+            Admin Panel is only accessible on a desktop/laptop screen.
           </h1>
           <p className="text-xs text-slate-400 leading-relaxed">
-            For security and full CMS control, please access the Admin Console on a desktop or laptop browser (1024px+ viewport with mouse/trackpad input).
+            Please switch to a desktop or laptop viewport (1024px or wider) to manage Arena settings, ranks, and announcements.
           </p>
           <button
             type="button"
             onClick={onExit}
-            className="w-full min-h-[46px] rounded-xl btn-arena-primary text-sm font-semibold text-white cursor-pointer"
+            className="w-full min-h-[46px] rounded-xl btn-arena-primary text-sm font-semibold text-white cursor-pointer active:scale-[0.97] transition-transform"
           >
             Return to Game Home
           </button>
-        </div>
+        </motion.div>
       </div>
     );
   }
 
-  // --- 2. Cross-Device Cloud Admin Authentication Gate ---
+  // --- 1. Cross-Device Cloud Admin Authentication Gate ---
   if (!isAdmin) {
     const handleEmailLogin = async (e: React.FormEvent) => {
       e.preventDefault();
@@ -389,8 +433,8 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
     };
 
     return (
-      <div className="min-h-screen arena-backdrop text-slate-100 flex items-center justify-center p-6">
-        <div className="w-full max-w-md glass-panel-accent rounded-3xl p-7 sm:p-8 space-y-5">
+      <div className="h-[100dvh] overflow-hidden arena-backdrop text-slate-100 flex items-center justify-center p-4 sm:p-6 pt-safe pb-safe">
+        <div className="w-full max-w-md max-h-full scroll-inner glass-panel-accent rounded-3xl p-6 sm:p-8 space-y-4 sm:space-y-5">
           <div className="text-center space-y-2">
             <ShieldAlert className="w-10 h-10 text-cyan-400 mx-auto" />
             <h1 className="font-display text-xl font-bold text-white">Cloud Admin Login</h1>
@@ -768,10 +812,225 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
     );
   };
 
+  const openResetSheet = (scope: RankResetScope = 'ranked_only') => {
+    arenaAudio.playClick();
+    setErrorMsg(null);
+    setResetSheetScope(scope);
+    setResetSheetOpen(true);
+  };
+
+  const handleConfirmResetRanks = async (scope: RankResetScope) => {
+    if (!firebaseUser) return;
+    setResettingRanks(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const result = await resetAllPlayerRanks(scope, {
+        uid: firebaseUser.uid,
+        email: firebaseUser.email,
+      });
+
+      if (profile) {
+        updateLocalProfile(buildResetProfileSnapshot(profile, scope));
+      }
+      await refreshProfile().catch(() => {});
+
+      const summary =
+        scope === 'full'
+          ? `Full reset complete: ${result.usersReset} players & ${result.leaderboardReset} leaderboard rows cleared.`
+          : `Ranked points reset to 0 for ${result.usersReset} players & ${result.leaderboardReset} leaderboard rows.`;
+
+      setResetSheetOpen(false);
+      setToastMsg(summary);
+      setStatusMsg(summary);
+      onRanksReset?.(summary);
+    } catch (err) {
+      setResetSheetOpen(false);
+      setErrorMsg(
+        err instanceof Error
+          ? err.message.includes('Missing or insufficient permissions')
+            ? 'Permission denied while resetting ranks. Verify your admin role in Firestore.'
+            : err.message
+          : 'Failed to reset player ranks.'
+      );
+    } finally {
+      setResettingRanks(false);
+    }
+  };
+
+  const handleResetUserQuota = async (p: UserPublic) => {
+    if (!firebaseUser) return;
+    setResettingQuotaUid(p.uid);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const { weeklyResetKey } = await resetUserWeeklyRankedLimit(
+        { uid: p.uid, displayName: p.displayName, playerId: p.playerId },
+        { uid: firebaseUser.uid, email: firebaseUser.email },
+        serverNowMs
+      );
+      if (profile && profile.uid === p.uid) {
+        updateLocalProfile({
+          ...profile,
+          weeklyMatchesPlayed: 0,
+          weeklyResetKey,
+        });
+      }
+      if (inspectedPlayer && inspectedPlayer.pub.uid === p.uid) {
+        setInspectedPlayer({
+          ...inspectedPlayer,
+          pub: { ...inspectedPlayer.pub, weeklyMatchesPlayed: 0, weeklyResetKey },
+        });
+      }
+      const msg = `Reset weekly ranked quota to 3/3 for ${p.displayName}.`;
+      setToastMsg(msg);
+      setStatusMsg(msg);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to reset player quota.');
+    } finally {
+      setResettingQuotaUid(null);
+    }
+  };
+
+  const handleResetAllQuotas = async () => {
+    if (!firebaseUser) return;
+    setResettingAllQuotas(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const result = await resetAllWeeklyRankedLimits(
+        { uid: firebaseUser.uid, email: firebaseUser.email },
+        serverNowMs
+      );
+      if (profile) {
+        updateLocalProfile({
+          ...profile,
+          weeklyMatchesPlayed: 0,
+          weeklyResetKey: result.weeklyResetKey,
+        });
+      }
+      await refreshProfile().catch(() => {});
+      setConfirmResetAllQuotas(false);
+      const msg = `Weekly ranked quota restored to 3/3 for ${result.usersReset} players.`;
+      setToastMsg(msg);
+      setStatusMsg(msg);
+    } catch (err) {
+      setConfirmResetAllQuotas(false);
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to reset weekly ranked quotas.');
+    } finally {
+      setResettingAllQuotas(false);
+    }
+  };
+
+  const navItems: Array<[AdminTab, string, string, typeof Wrench]> = [
+    ['maintenance', 'Setup & Admins', 'Overview', Wrench],
+    ['ranked', 'Rank & Live Rooms', 'Ranks', Activity],
+    ['quiz', 'Quiz & Subjects', 'Quiz', Layers],
+    ['events', 'Event Tournaments', 'Events', CalendarClock],
+    ['notifications', 'Notifications', 'Alerts', Bell],
+    ['version', 'App Version', 'Version', Tag],
+    ['players', 'Player Management', 'Players', Users],
+    ['logs', 'Audit Logs', 'Logs', FileText],
+  ];
+
+  const resetRanksCard = (
+    <div className="rounded-2xl bg-gradient-to-br from-rose-950/55 via-[#120d1b]/90 to-[#0B1221]/90 backdrop-blur-xl border border-rose-500/35 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 shadow-[0_0_24px_rgba(244,63,94,0.08)]">
+      <div className="space-y-1 min-w-0">
+        <div className="flex items-center gap-2 text-rose-300 font-display text-base sm:text-lg font-bold">
+          <RotateCcw className="w-4 h-4 sm:w-5 sm:h-5 text-rose-400 shrink-0" />
+          <span>Reset All Player Ranks</span>
+        </div>
+        <p className="text-xs text-slate-300/90 leading-relaxed">
+          Clear competitive RP (or full XP, levels &amp; scores) across {players.length} registered players and refresh the live leaderboard immediately.
+        </p>
+      </div>
+      <div className="flex items-center gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={() => openResetSheet('ranked_only')}
+          className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 border border-rose-400/30 px-4 sm:px-5 py-2.5 text-xs font-bold text-white shadow-[0_6px_20px_-4px_rgba(244,63,94,0.55)] cursor-pointer active:scale-[0.98] transition-all"
+        >
+          <RotateCcw className="w-4 h-4" />
+          <span>Reset Ranks</span>
+        </button>
+      </div>
+    </div>
+  );
+
   return (
-    <div className="min-h-screen arena-backdrop text-slate-100 flex">
+    <div className="h-[100dvh] overflow-hidden arena-backdrop text-slate-100 flex flex-col md:flex-row">
+      {/* Mobile Compact Sticky Top App Bar (56px + safe area) */}
+      <header className="md:hidden shrink-0 z-30 bg-[#070B14]/88 backdrop-blur-2xl border-b border-white/[0.08] pt-safe">
+        <div className="h-14 px-3 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={onExit}
+              aria-label="Exit Admin Console"
+              className="inline-flex items-center justify-center w-10 h-10 rounded-xl glass-inset text-slate-200 active:scale-95 cursor-pointer shrink-0"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </button>
+            <div className="min-w-0">
+              <div className="font-display text-sm font-extrabold text-white truncate">
+                Admin <span className="text-cyan-400">Console</span>
+              </div>
+              <div className="text-[10px] text-slate-400 truncate">
+                {firebaseUser?.email}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => openResetSheet('ranked_only')}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-rose-500/18 hover:bg-rose-500/28 border border-rose-500/45 px-2.5 min-h-[38px] text-[11px] font-bold text-rose-200 active:scale-95 cursor-pointer"
+              title="Reset Ranks"
+            >
+              <RotateCcw className="w-3.5 h-3.5 text-rose-400" />
+              <span>Reset</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void logout()}
+              aria-label="Sign Out"
+              className="inline-flex items-center justify-center w-9 h-9 rounded-xl glass-inset text-slate-300 active:scale-95 cursor-pointer"
+              title="Sign Out"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Mobile Segmented Tab Strip */}
+        <nav
+          aria-label="Admin sections"
+          className="flex items-center gap-1.5 overflow-x-auto no-scrollbar px-3 pb-2.5 pt-0.5"
+        >
+          {navItems.map(([id, , shortLabel, Icon]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => {
+                arenaAudio.playClick();
+                setTab(id);
+              }}
+              className={`shrink-0 inline-flex items-center gap-1.5 rounded-xl px-3 min-h-[36px] text-xs font-semibold transition-all cursor-pointer ${
+                tab === id
+                  ? 'btn-arena-primary text-white'
+                  : 'bg-white/[0.04] border border-white/[0.06] text-slate-300'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5 shrink-0" />
+              <span>{shortLabel}</span>
+            </button>
+          ))}
+        </nav>
+      </header>
+
       {/* Desktop Admin Sidebar */}
-      <aside className="sticky top-0 h-screen w-64 shrink-0 bg-[#070B14]/82 backdrop-blur-2xl border-r border-white/[0.08] p-5 flex flex-col justify-between overflow-y-auto">
+      <aside className="hidden md:flex sticky top-0 h-screen w-64 shrink-0 bg-[#070B14]/82 backdrop-blur-2xl border-r border-white/[0.08] p-5 flex-col justify-between overflow-y-auto">
         <div className="space-y-6">
           <div>
             <div className="text-xs font-semibold text-cyan-400 uppercase tracking-wider">
@@ -786,22 +1045,14 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
           </div>
 
           <nav className="space-y-1">
-            {(
-              [
-                ['maintenance', 'Setup & Admins', Wrench],
-                ['quiz', 'Quiz & Subjects', Layers],
-                ['events', 'Event Tournaments', CalendarClock],
-                ['ranked', 'Rank & Live Rooms', Activity],
-                ['notifications', 'Notifications', Bell],
-                ['version', 'App Version', Tag],
-                ['players', 'Player Management', Users],
-                ['logs', 'Audit Logs', FileText],
-              ] as Array<[AdminTab, string, typeof Wrench]>
-            ).map(([id, label, Icon]) => (
+            {navItems.map(([id, label, , Icon]) => (
               <button
                 key={id}
                 type="button"
-                onClick={() => setTab(id)}
+                onClick={() => {
+                  arenaAudio.playClick();
+                  setTab(id);
+                }}
                 className={`w-full flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-all cursor-pointer ${
                   tab === id
                     ? 'btn-arena-primary text-white'
@@ -815,37 +1066,69 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
           </nav>
         </div>
 
-        <button
-          type="button"
-          onClick={onExit}
-          className="w-full flex items-center justify-center gap-2 rounded-xl glass-inset hover:border-cyan-400/45 py-2.5 text-xs font-semibold text-slate-200 cursor-pointer shrink-0 mt-4 transition-colors"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          Exit to Player View
-        </button>
+        <div className="space-y-2 mt-4 shrink-0">
+          <button
+            type="button"
+            onClick={() => openResetSheet('ranked_only')}
+            className="w-full flex items-center justify-center gap-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 py-2.5 text-xs font-bold text-rose-200 cursor-pointer transition-colors"
+          >
+            <RotateCcw className="w-3.5 h-3.5 text-rose-400" />
+            Reset Ranks
+          </button>
+          <button
+            type="button"
+            onClick={onExit}
+            className="w-full flex items-center justify-center gap-2 rounded-xl glass-inset hover:border-cyan-400/45 py-2.5 text-xs font-semibold text-slate-200 cursor-pointer transition-colors"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            Exit to Player View
+          </button>
+        </div>
       </aside>
 
-      {/* Main Admin Workspace */}
-      <main className="flex-1 p-8 max-w-6xl space-y-6">
+      {/* Main Admin Workspace (Strictly Inner Scroll on Mobile & Desktop) */}
+      <main className="flex-1 min-h-0 scroll-inner p-3.5 pb-6 md:p-8 max-w-6xl w-full space-y-4 md:space-y-6 pb-safe">
         {statusMsg && (
-          <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/40 px-4 py-3 text-xs text-emerald-300 flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4" />
-            {statusMsg}
+          <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/40 px-3.5 py-2.5 text-xs text-emerald-300 flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span className="min-w-0 break-words">{statusMsg}</span>
           </div>
         )}
         {errorMsg && (
-          <div className="rounded-xl bg-rose-500/10 border border-rose-500/40 px-4 py-3 text-xs text-rose-300">
+          <div className="rounded-xl bg-rose-500/10 border border-rose-500/40 px-3.5 py-2.5 text-xs text-rose-300">
             {errorMsg}
           </div>
         )}
 
-        {/* 1. MAINTENANCE, STARTER SEED & CLOUD ADMINS */}
+        {/* 1. MAINTENANCE, RANK RESET, STARTER SEED & CLOUD ADMINS */}
         {tab === 'maintenance' && (
-          <div className="space-y-6">
-            <div className="rounded-2xl bg-[#0B1221]/85 backdrop-blur-xl border border-cyan-500/20 p-6 flex items-center justify-between gap-4">
+          <div className="space-y-4 md:space-y-6">
+            {resetRanksCard}
+
+            {/* Quick Stats Strip */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 md:gap-3">
+              {[
+                ['Players', players.length, 'text-cyan-300'],
+                ['Questions', questions.length, 'text-blue-300'],
+                ['Live Rooms', liveRooms.length, 'text-emerald-300'],
+                ['Events', events.length, 'text-amber-300'],
+              ].map(([label, val, color]) => (
+                <div
+                  key={String(label)}
+                  className="rounded-2xl glass-panel p-3.5 flex flex-col gap-0.5"
+                >
+                  <span className="text-[11px] text-slate-400">{label}</span>
+                  <span className={`font-mono-num text-xl font-extrabold ${color}`}>
+                    {val}
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            <div className="rounded-2xl bg-[#0B1221]/85 backdrop-blur-xl border border-cyan-500/20 p-4 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
               <div>
-                <h2 className="font-display text-xl font-bold text-white flex items-center gap-2">
-                  <Database className="w-5 h-5 text-cyan-400" />
+                <h2 className="font-display text-lg sm:text-xl font-bold text-white flex items-center gap-2">
+                  <Database className="w-5 h-5 text-cyan-400 shrink-0" />
                   Starter Tech Question Bank
                 </h2>
                 <p className="text-xs text-slate-400 mt-1">
@@ -855,7 +1138,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
               <button
                 type="button"
                 onClick={() => void handleSeedStarter()}
-                className="rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 hover:from-blue-500 hover:to-cyan-400 px-5 py-2.5 text-xs font-semibold text-white shrink-0 cursor-pointer"
+                className="w-full sm:w-auto min-h-[44px] rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 hover:from-blue-500 hover:to-cyan-400 px-5 py-2.5 text-xs font-semibold text-white shrink-0 cursor-pointer"
               >
                 Seed Starter Content
               </button>
@@ -896,7 +1179,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
                 <div>
                   <label className="block text-xs text-slate-400 mb-1">Daily Challenge Title</label>
                   <input
@@ -937,7 +1220,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                 <ShieldCheck className="w-5 h-5 text-cyan-400" />
                 Authorized Cloud Admins ({cloudAdmins.length})
               </h2>
-              <form onSubmit={handleGrantAdmin} className="grid grid-cols-4 gap-3">
+              <form onSubmit={handleGrantAdmin} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
                 <input
                   type="text"
                   required
@@ -1001,10 +1284,10 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
         {/* 2. QUIZ & SUBJECT MANAGEMENT */}
         {tab === 'quiz' && (
           <div className="space-y-6">
-            <div className="grid grid-cols-12 gap-6">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 md:gap-6">
               <form
                 onSubmit={handleSaveSubject}
-                className="col-span-5 rounded-2xl bg-[#0B1221]/85 backdrop-blur-xl border border-cyan-500/20 p-5 space-y-3 h-fit"
+                className="lg:col-span-5 rounded-2xl bg-[#0B1221]/85 backdrop-blur-xl border border-cyan-500/20 p-4 sm:p-5 space-y-3 h-fit"
               >
                 <h2 className="font-display text-lg font-bold text-white">
                   {editingSubjId ? 'Edit Subject' : 'Add New Subject'}
@@ -1047,7 +1330,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                 </div>
               </form>
 
-              <div className="col-span-7 rounded-2xl bg-[#0B1221]/85 backdrop-blur-xl border border-cyan-500/20 p-5 space-y-3">
+              <div className="lg:col-span-7 rounded-2xl bg-[#0B1221]/85 backdrop-blur-xl border border-cyan-500/20 p-4 sm:p-5 space-y-3">
                 <h2 className="font-display text-lg font-bold text-white">
                   Active Subjects ({subjects.length})
                 </h2>
@@ -1099,7 +1382,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                 {editingQId ? 'Edit Question' : 'Add Quiz Question'}
               </h2>
 
-              <div className="grid grid-cols-5 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3">
                 <select
                   value={qSubjId}
                   onChange={(e) => setQSubjId(e.target.value)}
@@ -1185,7 +1468,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                 </label>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">
                 {qOptions.map((opt, idx) => (
                   <div key={idx} className="flex items-center gap-2">
                     <input
@@ -1212,13 +1495,13 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                 ))}
               </div>
 
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3">
                 <input
                   type="text"
                   placeholder="Explanation shown after answer"
                   value={qExplanation}
                   onChange={(e) => setQExplanation(e.target.value)}
-                  className="col-span-2 rounded-xl bg-[#070B14] border border-slate-800 px-3.5 py-2 text-sm text-white"
+                  className="sm:col-span-2 rounded-xl bg-[#070B14] border border-slate-800 px-3.5 py-2 text-sm text-white"
                 />
                 <select
                   value={qStatus}
@@ -1255,11 +1538,11 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
 
             {/* Question Search & Bank */}
             <div className="rounded-2xl bg-[#0B1221]/85 backdrop-blur-xl border border-cyan-500/20 p-6 space-y-4">
-              <div className="flex items-center justify-between gap-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
                 <h2 className="font-display text-lg font-bold text-white">
                   Question Bank ({filteredQuestions.length})
                 </h2>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <div className="relative">
                     <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-3" />
                     <input
@@ -1355,7 +1638,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
               <h2 className="font-display text-lg font-bold text-white">
                 {editingEventId ? 'Edit Event' : 'Create Scheduled Event'}
               </h2>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <input
                   type="text"
                   required
@@ -1401,7 +1684,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                   />
                 </label>
               </div>
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs text-slate-400 mb-1">Start Date/Time</label>
                   <input
@@ -1539,18 +1822,76 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
           </div>
         )}
 
-        {/* 4. RANKED SEASONS & LIVE MATCH MONITORING */}
-        {tab === 'ranked' && (
-          <div className="space-y-6">
+        {/* 4. RANKED SEASONS, RESET RANKS & LIVE MATCH MONITORING */}
+        {tab === 'ranked' && (() => {
+          const lockedCount = players.filter(
+            (p) => getWeeklyRankedQuota(p, serverNowMs).isLocked
+          ).length;
+          return (
+          <div className="space-y-4 md:space-y-6">
+            {resetRanksCard}
+
+            {/* Weekly Ranked Match Limit Override */}
+            <div className="rounded-2xl bg-[#0B1221]/85 backdrop-blur-xl border border-amber-400/30 p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5">
+              <div className="space-y-1 min-w-0">
+                <div className="flex items-center gap-2 text-amber-300 font-display text-base sm:text-lg font-bold">
+                  <Clock className="w-4 h-4 sm:w-5 sm:h-5 text-amber-400 shrink-0" />
+                  <span>Weekly Ranked Match Limit (3/Week)</span>
+                </div>
+                <p className="text-xs text-slate-300/90 leading-relaxed">
+                  Manually unlock Ranked Mode and restore all {players.length} players to <strong className="text-white">3/3 matches</strong>.{' '}
+                  <span className="font-mono-num text-amber-300">
+                    {lockedCount} currently locked
+                  </span>
+                  .
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {confirmResetAllQuotas ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={resettingAllQuotas}
+                      onClick={() => void handleResetAllQuotas()}
+                      className="min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl bg-amber-500 hover:bg-amber-400 px-4 py-2 text-xs font-bold text-slate-950 cursor-pointer disabled:opacity-60"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>{resettingAllQuotas ? 'Resetting...' : 'Confirm Reset All (3/3)'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={resettingAllQuotas}
+                      onClick={() => setConfirmResetAllQuotas(false)}
+                      className="min-h-[42px] rounded-xl bg-slate-800 hover:bg-slate-700 px-3 py-2 text-xs font-semibold text-slate-200 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      arenaAudio.playClick();
+                      setConfirmResetAllQuotas(true);
+                    }}
+                    className="min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl bg-amber-500/18 hover:bg-amber-500/28 border border-amber-400/45 px-4 py-2 text-xs font-bold text-amber-200 cursor-pointer transition-colors"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Reset All Limits (3/3)</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
             <form
               onSubmit={handleCreateSeason}
-              className="rounded-2xl bg-[#0B1221]/85 backdrop-blur-xl border border-cyan-500/20 p-6 space-y-4"
+              className="rounded-2xl bg-[#0B1221]/85 backdrop-blur-xl border border-cyan-500/20 p-4 sm:p-6 space-y-4"
             >
               <h2 className="font-display text-lg font-bold text-white flex items-center gap-2">
                 <Crown className="w-5 h-5 text-amber-400" />
                 Rank Mode Season Configuration
               </h2>
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <input
                   type="text"
                   required
@@ -1682,7 +2023,8 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
               )}
             </div>
           </div>
-        )}
+          );
+        })()}
 
         {/* 5. NOTIFICATIONS */}
         {tab === 'notifications' && (
@@ -1694,7 +2036,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
               <h2 className="font-display text-lg font-bold text-white">
                 Publish Live Announcement / Notification
               </h2>
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <input
                   type="text"
                   required
@@ -1735,7 +2077,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                 onChange={(e) => setNotifMsg(e.target.value)}
                 className="w-full rounded-xl bg-[#070B14] border border-slate-800 px-3.5 py-2 text-sm text-white"
               />
-              <div className="flex items-center gap-3">
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 sm:gap-3">
                 <input
                   type="text"
                   placeholder="Optional Image URL"
@@ -1809,7 +2151,7 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
             <h2 className="font-display text-xl font-bold text-white">
               Application Version Management
             </h2>
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="block text-xs text-slate-400 mb-1">Current Version</label>
                 <input
@@ -1858,9 +2200,9 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
 
         {/* 7. PLAYER MANAGEMENT */}
         {tab === 'players' && (
-          <div className="grid grid-cols-12 gap-6">
-            <div className="col-span-7 rounded-2xl bg-[#0B1221]/85 backdrop-blur-xl border border-cyan-500/20 p-5 space-y-4">
-              <div className="flex items-center justify-between gap-3">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 md:gap-6">
+            <div className="lg:col-span-7 rounded-2xl bg-[#0B1221]/85 backdrop-blur-xl border border-cyan-500/20 p-4 sm:p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
                 <h2 className="font-display text-lg font-bold text-white">
                   Registered Players ({filteredPlayers.length})
                 </h2>
@@ -1869,39 +2211,62 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                   placeholder="Search name or Player ID..."
                   value={playerSearch}
                   onChange={(e) => setPlayerSearch(e.target.value)}
-                  className="rounded-xl bg-[#070B14] border border-slate-800 px-3.5 py-2 text-xs text-white"
+                  className="w-full sm:w-auto rounded-xl bg-[#070B14] border border-slate-800 px-3.5 py-2 text-xs text-white min-h-[40px]"
                 />
               </div>
               <div className="space-y-2 max-h-[500px] overflow-y-auto">
-                {filteredPlayers.map((p) => (
+                {filteredPlayers.map((p) => {
+                  const pQuota = getWeeklyRankedQuota(p, serverNowMs);
+                  const isResettingThis = resettingQuotaUid === p.uid;
+                  return (
                   <div
                     key={p.uid}
-                    className="flex items-center justify-between rounded-xl bg-[#070B14] border border-slate-800 p-3"
+                    className="flex items-center justify-between gap-3 rounded-xl bg-[#070B14] border border-slate-800 p-3"
                   >
                     <div className="flex items-center gap-3 min-w-0">
                       <img
                         src={p.avatarUrl}
                         alt={p.displayName}
                         referrerPolicy="no-referrer"
-                        className="w-9 h-9 rounded-lg object-cover"
+                        className="w-9 h-9 rounded-lg object-cover shrink-0"
                       />
                       <div className="min-w-0">
-                        <div className="text-sm font-semibold text-white truncate">
-                          {p.displayName}{' '}
+                        <div className="text-sm font-semibold text-white truncate flex items-center gap-2">
+                          <span className="truncate">{p.displayName}</span>
                           {p.isSuspended ? (
-                            <span className="text-rose-400 text-xs">(Suspended)</span>
+                            <span className="text-rose-400 text-xs shrink-0">(Suspended)</span>
                           ) : null}
+                          <span
+                            className={`font-mono-num text-[10px] font-bold px-1.5 py-0.5 rounded-md border shrink-0 ${
+                              pQuota.isLocked
+                                ? 'bg-rose-500/15 border-rose-500/35 text-rose-300'
+                                : pQuota.remaining < pQuota.limit
+                                  ? 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                                  : 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
+                            }`}
+                          >
+                            {pQuota.remaining}/{pQuota.limit} Ranked
+                          </span>
                         </div>
                         <div className="text-xs text-slate-400 font-mono-num">
                           ID {p.playerId} · Lv.{p.level} · {p.xp} XP · {p.rankPoints} RP
                         </div>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={isResettingThis || pQuota.used === 0}
+                        onClick={() => void handleResetUserQuota(p)}
+                        title="Reset weekly ranked match limit to 3/3"
+                        className="rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/30 px-2.5 py-1.5 text-xs font-semibold text-amber-200 cursor-pointer disabled:opacity-40 disabled:cursor-default"
+                      >
+                        {isResettingThis ? 'Resetting...' : 'Reset Quota'}
+                      </button>
                       <button
                         type="button"
                         onClick={() => void handleInspectPlayer(p)}
-                        className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs text-cyan-300 cursor-pointer"
+                        className="rounded-lg bg-slate-800 hover:bg-slate-700 px-3 py-1.5 text-xs text-cyan-300 cursor-pointer"
                       >
                         Inspect
                       </button>
@@ -1918,11 +2283,12 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                       </button>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
 
-            <div className="col-span-5 rounded-2xl bg-[#0B1221]/85 backdrop-blur-xl border border-cyan-500/20 p-5 space-y-4 h-fit">
+            <div className="lg:col-span-5 rounded-2xl bg-[#0B1221]/85 backdrop-blur-xl border border-cyan-500/20 p-4 sm:p-5 space-y-4 h-fit">
               <h2 className="font-display text-lg font-bold text-white">Player Profile Details</h2>
               {!inspectedPlayer ? (
                 <p className="text-xs text-slate-400">
@@ -1954,10 +2320,28 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
                       <div>Birthday: {inspectedPlayer.priv.birthday}</div>
                     </div>
                   )}
-                  <div className="rounded-xl bg-[#070B14] border border-slate-800 p-3 space-y-1 font-mono-num text-slate-300">
+                  <div className="rounded-xl bg-[#070B14] border border-slate-800 p-3 space-y-2 font-mono-num text-slate-300">
                     <div>Level {inspectedPlayer.pub.level} · {inspectedPlayer.pub.xp} XP</div>
                     <div>Games: {inspectedPlayer.pub.gamesPlayed} · Wins: {inspectedPlayer.pub.gamesWon}</div>
                     <div>Accuracy: {inspectedPlayer.pub.accuracy}%</div>
+                    {(() => {
+                      const iq = getWeeklyRankedQuota(inspectedPlayer.pub, serverNowMs);
+                      return (
+                        <div className="flex items-center justify-between pt-2 border-t border-slate-800">
+                          <span className={iq.isLocked ? 'text-rose-300' : 'text-amber-300'}>
+                            Weekly Ranked: {iq.remaining}/{iq.limit} left
+                          </span>
+                          <button
+                            type="button"
+                            disabled={resettingQuotaUid === inspectedPlayer.pub.uid || iq.used === 0}
+                            onClick={() => void handleResetUserQuota(inspectedPlayer.pub)}
+                            className="font-sans rounded-lg bg-amber-500/18 hover:bg-amber-500/28 border border-amber-400/35 px-2.5 py-1 text-[11px] font-semibold text-amber-200 cursor-pointer disabled:opacity-40 disabled:cursor-default"
+                          >
+                            {resettingQuotaUid === inspectedPlayer.pub.uid ? 'Resetting...' : 'Reset to 3/3'}
+                          </button>
+                        </div>
+                      );
+                    })()}
                   </div>
                   <div>
                     <div className="font-semibold text-white mb-1.5">Recent Matches</div>
@@ -1987,22 +2371,22 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
 
         {/* 8. AUDIT LOGS */}
         {tab === 'logs' && (
-          <div className="rounded-2xl bg-[#0B1221]/85 backdrop-blur-xl border border-cyan-500/20 p-6 space-y-3">
+          <div className="rounded-2xl bg-[#0B1221]/85 backdrop-blur-xl border border-cyan-500/20 p-4 sm:p-6 space-y-3">
             <h2 className="font-display text-lg font-bold text-white">
               Administrative Audit Log ({logs.length})
             </h2>
-            <div className="space-y-2 max-h-[540px] overflow-y-auto">
+            <div className="space-y-2 max-h-[540px] overflow-y-auto no-scrollbar">
               {logs.map((l) => (
                 <div
                   key={l.id}
-                  className="flex items-center justify-between rounded-xl bg-[#070B14] border border-slate-800 px-4 py-3 text-xs"
+                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-3 rounded-xl bg-[#070B14] border border-slate-800 px-3.5 py-2.5 sm:px-4 sm:py-3 text-xs"
                 >
-                  <div>
+                  <div className="min-w-0 break-words">
                     <span className="font-mono-num font-bold text-cyan-300">{l.action}</span>
-                    <span className="text-slate-400 mx-2">·</span>
+                    <span className="text-slate-400 mx-1.5">·</span>
                     <span className="text-slate-200">{l.details}</span>
                   </div>
-                  <div className="text-slate-400 font-mono-num">
+                  <div className="text-[11px] text-slate-400 font-mono-num shrink-0">
                     {l.adminEmail} · {l.createdAt?.toDate().toLocaleString() || 'Just now'}
                   </div>
                 </div>
@@ -2011,6 +2395,48 @@ export function AdminDashboard({ onExit }: AdminDashboardProps) {
           </div>
         )}
       </main>
+
+      <ResetRanksSheet
+        open={resetSheetOpen}
+        playerCount={players.length}
+        resetting={resettingRanks}
+        defaultScope={resetSheetScope}
+        onClose={() => setResetSheetOpen(false)}
+        onConfirm={handleConfirmResetRanks}
+      />
+
+      {/* Subtle Success Toast Notification */}
+      <AnimatePresence>
+        {toastMsg && (
+          <motion.div
+            initial={{ opacity: 0, y: 20, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 16, scale: 0.96 }}
+            role="status"
+            aria-live="polite"
+            className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-24px)] max-w-md rounded-2xl bg-[#0B1221]/95 backdrop-blur-2xl border border-emerald-400/45 shadow-[0_12px_40px_rgba(2,6,23,0.8)] px-4 py-3 flex items-center justify-between gap-3 pb-safe"
+          >
+            <div className="flex items-center gap-2.5 min-w-0 text-xs font-medium text-emerald-200">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span className="truncate">{toastMsg}</span>
+            </div>
+            {onViewLeaderboard && (
+              <button
+                type="button"
+                onClick={() => {
+                  arenaAudio.playClick();
+                  setToastMsg(null);
+                  onViewLeaderboard();
+                }}
+                className="shrink-0 inline-flex items-center gap-1 rounded-xl bg-emerald-500/18 hover:bg-emerald-500/28 border border-emerald-400/40 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-200 cursor-pointer"
+              >
+                <Trophy className="w-3 h-3" />
+                <span>View Board</span>
+              </button>
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

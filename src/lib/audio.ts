@@ -1,14 +1,18 @@
+export const BG_MUSIC_URL = '/assets/aistudio/Summit_of_Giants_70fa5873.mp3';
+
 class ArenaAudioEngine {
   private ctx: AudioContext | null = null;
-  private musicOsc: OscillatorNode | null = null;
-  private musicGain: GainNode | null = null;
+  private bgAudio: HTMLAudioElement | null = null;
   private soundEnabled = true;
-  private musicEnabled = false;
+  private musicEnabled = true;
+  private unlockAttached = false;
 
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
     if (!this.ctx) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (AudioCtx) {
         this.ctx = new AudioCtx();
       }
@@ -17,6 +21,54 @@ class ArenaAudioEngine {
       this.ctx.resume().catch(() => {});
     }
     return this.ctx;
+  }
+
+  private ensureBgAudio(): HTMLAudioElement | null {
+    if (typeof window === 'undefined') return null;
+    if (!this.bgAudio) {
+      const audio = new Audio(BG_MUSIC_URL);
+      audio.loop = true;
+      audio.preload = 'auto';
+      audio.volume = 0.25;
+      this.bgAudio = audio;
+    }
+    return this.bgAudio;
+  }
+
+  private handleUnlockGesture = () => {
+    this.detachUnlockListeners();
+    if (this.musicEnabled) {
+      void this.tryPlayBgAudio();
+    }
+  };
+
+  private attachUnlockListeners() {
+    if (typeof window === 'undefined' || this.unlockAttached) return;
+    this.unlockAttached = true;
+    window.addEventListener('pointerdown', this.handleUnlockGesture, { once: true, passive: true });
+    window.addEventListener('keydown', this.handleUnlockGesture, { once: true, passive: true });
+  }
+
+  private detachUnlockListeners() {
+    if (typeof window === 'undefined' || !this.unlockAttached) return;
+    this.unlockAttached = false;
+    window.removeEventListener('pointerdown', this.handleUnlockGesture);
+    window.removeEventListener('keydown', this.handleUnlockGesture);
+  }
+
+  private async tryPlayBgAudio() {
+    if (!this.musicEnabled) return;
+    const audio = this.ensureBgAudio();
+    if (!audio) return;
+    if (!audio.paused) return;
+
+    try {
+      await audio.play();
+      this.detachUnlockListeners();
+    } catch {
+      // Browser blocked autoplay before user gesture; retry automatically on next tap/key
+      this.attachUnlockListeners();
+    }
   }
 
   setPreferences(sound: boolean, music: boolean) {
@@ -29,7 +81,13 @@ class ArenaAudioEngine {
     }
   }
 
-  private playTone(freq: number, duration: number, type: OscillatorType = 'sine', volume = 0.08, delay = 0) {
+  private playTone(
+    freq: number,
+    duration: number,
+    type: OscillatorType = 'sine',
+    volume = 0.08,
+    delay = 0
+  ) {
     if (!this.soundEnabled) return;
     const ctx = this.ensureContext();
     if (!ctx) return;
@@ -69,6 +127,17 @@ class ArenaAudioEngine {
     this.playTone(783.99, 0.22, 'sine', 0.08, 0.16);
   }
 
+  playStreak(streak: number) {
+    const step = Math.min(streak - 2, 5);
+    const base = 523.25 * Math.pow(1.06, Math.max(0, step));
+    this.playTone(base, 0.11, 'triangle', 0.075, 0);
+    this.playTone(base * 1.25, 0.11, 'triangle', 0.08, 0.065);
+    this.playTone(base * 1.5, 0.2, 'sine', 0.085, 0.13);
+    if (streak >= 4) {
+      this.playTone(base * 2, 0.24, 'sine', 0.06, 0.19);
+    }
+  }
+
   playWrong() {
     this.playTone(220, 0.15, 'sawtooth', 0.04, 0);
     this.playTone(165, 0.25, 'sawtooth', 0.04, 0.1);
@@ -83,47 +152,27 @@ class ArenaAudioEngine {
     notes.forEach((n, i) => this.playTone(n, 0.28, 'triangle', 0.08, i * 0.1));
   }
 
+  playLevelUp() {
+    const notes = [523.25, 659.25, 783.99, 1046.5, 1318.51];
+    notes.forEach((n, i) => {
+      this.playTone(n, i === notes.length - 1 ? 0.42 : 0.16, 'triangle', 0.075, i * 0.075);
+    });
+    this.playTone(1046.5, 0.45, 'sine', 0.055, 0.3);
+  }
+
   startAmbientMusic() {
-    if (!this.musicEnabled || this.musicOsc) return;
-    const ctx = this.ensureContext();
-    if (!ctx) return;
-    try {
-      const osc = ctx.createOscillator();
-      const filter = ctx.createBiquadFilter();
-      const gain = ctx.createGain();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(110, ctx.currentTime);
-      filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(320, ctx.currentTime);
-      gain.gain.setValueAtTime(0.018, ctx.currentTime);
-      osc.connect(filter);
-      filter.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start();
-      this.musicOsc = osc;
-      this.musicGain = gain;
-    } catch {
-      // Ignore if blocked before gesture
-    }
+    if (!this.musicEnabled) return;
+    void this.tryPlayBgAudio();
   }
 
   stopAmbientMusic() {
-    if (this.musicOsc) {
+    this.detachUnlockListeners();
+    if (this.bgAudio) {
       try {
-        this.musicOsc.stop();
-        this.musicOsc.disconnect();
+        this.bgAudio.pause();
       } catch {
         // ignore
       }
-      this.musicOsc = null;
-    }
-    if (this.musicGain) {
-      try {
-        this.musicGain.disconnect();
-      } catch {
-        // ignore
-      }
-      this.musicGain = null;
     }
   }
 }

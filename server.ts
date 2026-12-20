@@ -269,6 +269,27 @@ async function startServer() {
     res.json({ ok: true, serverTime: Date.now() });
   });
 
+  app.get('/api/time', (_req: Request, res: Response) => {
+    const now = new Date();
+    const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+    const dayNum = d.getUTCDay() || 7;
+    d.setUTCDate(d.getUTCDate() + 4 - dayNum);
+    const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
+    const weekNo = Math.ceil(((d.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+    const weeklyResetKey = `${d.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+
+    const nextMonday = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+    const daysUntilMonday = 8 - (nextMonday.getUTCDay() || 7);
+    nextMonday.setUTCDate(nextMonday.getUTCDate() + daysUntilMonday);
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      serverNowMs: now.getTime(),
+      weeklyResetKey,
+      nextWeeklyResetAt: nextMonday.getTime(),
+    });
+  });
+
   app.get('/api/auth/admin-status', async (req: Request, res: Response) => {
     const decoded = await verifyBearerToken(req.headers.authorization);
     if (!decoded) {

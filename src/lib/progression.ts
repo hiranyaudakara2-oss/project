@@ -71,13 +71,76 @@ export function getRankTier(rankPoints: number): { name: string; colorClass: str
   return { name: 'Bronze Circuit', colorClass: 'text-orange-300' };
 }
 
+export const WEEKLY_RANKED_LIMIT = 3;
+
 export function getWeeklyResetKey(date = new Date()): string {
-  const d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
+  const d = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
   const dayNum = d.getUTCDay() || 7;
   d.setUTCDate(d.getUTCDate() + 4 - dayNum);
   const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
   const weekNo = Math.ceil(((d.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
   return `${d.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+}
+
+export function getNextWeeklyResetMs(nowMs = Date.now()): number {
+  const now = new Date(nowMs);
+  const nextMonday = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const daysUntilMonday = 8 - (nextMonday.getUTCDay() || 7);
+  nextMonday.setUTCDate(nextMonday.getUTCDate() + daysUntilMonday);
+  return nextMonday.getTime();
+}
+
+export function formatResetCountdown(remainingMs: number): string {
+  const clamped = Math.max(0, Math.floor(remainingMs / 1000));
+  const days = Math.floor(clamped / 86400);
+  const hours = Math.floor((clamped % 86400) / 3600);
+  const minutes = Math.floor((clamped % 3600) / 60);
+  const seconds = clamped % 60;
+
+  if (days > 0) {
+    return `${days}d ${hours}h ${String(minutes).padStart(2, '0')}m`;
+  }
+  if (hours > 0) {
+    return `${hours}h ${String(minutes).padStart(2, '0')}m ${String(seconds).padStart(2, '0')}s`;
+  }
+  if (minutes > 0) {
+    return `${minutes}m ${String(seconds).padStart(2, '0')}s`;
+  }
+  return `${seconds}s`;
+}
+
+export interface WeeklyRankedQuota {
+  used: number;
+  remaining: number;
+  limit: number;
+  isLocked: boolean;
+  currentWeekKey: string;
+  nextResetAtMs: number;
+  remainingMs: number;
+  countdownLabel: string;
+}
+
+export function getWeeklyRankedQuota(
+  profile: Pick<UserPublic, 'weeklyMatchesPlayed' | 'weeklyResetKey'>,
+  nowMs = Date.now()
+): WeeklyRankedQuota {
+  const currentWeekKey = getWeeklyResetKey(new Date(nowMs));
+  const usedRaw = profile.weeklyResetKey === currentWeekKey ? profile.weeklyMatchesPlayed : 0;
+  const used = Math.min(WEEKLY_RANKED_LIMIT, Math.max(0, usedRaw));
+  const remaining = Math.max(0, WEEKLY_RANKED_LIMIT - used);
+  const nextResetAtMs = getNextWeeklyResetMs(nowMs);
+  const remainingMs = Math.max(0, nextResetAtMs - nowMs);
+
+  return {
+    used,
+    remaining,
+    limit: WEEKLY_RANKED_LIMIT,
+    isLocked: remaining <= 0,
+    currentWeekKey,
+    nextResetAtMs,
+    remainingMs,
+    countdownLabel: formatResetCountdown(remainingMs),
+  };
 }
 
 export function getMonthlyResetKey(date = new Date()): string {

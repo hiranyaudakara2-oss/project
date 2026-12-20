@@ -7,6 +7,7 @@ import {
   Clock,
   Copy,
   Crown,
+  Flame,
   Link2,
   LogOut,
   Play,
@@ -135,10 +136,12 @@ export function CustomMultiplayer({
   const [activeRoom, setActiveRoom] = useState<CustomRoom | null>(null);
   const [secondsLeft, setSecondsLeft] = useState(0);
   const [selectedOption, setSelectedOption] = useState<number | null>(null);
+  const [roomStreak, setRoomStreak] = useState(0);
   const [busyAction, setBusyAction] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
   const [copiedLabel, setCopiedLabel] = useState<'code' | 'link' | 'msg' | null>(null);
+  const [hubTab, setHubTab] = useState<'create' | 'join'>('join');
 
   const persistedFinishRef = useRef(false);
   const autoJoinedRef = useRef(false);
@@ -731,35 +734,76 @@ export function CustomMultiplayer({
     }
   };
 
-  const handleSubmitAnswer = async (idx: number) => {
+  const handleSubmitAnswer = useCallback(
+    async (idx: number) => {
+      if (!activeRoom || activeRoom.status !== 'playing' || activeRoom.revealAnswer) return;
+      const qIdx = activeRoom.currentQuestionIndex ?? 0;
+      const q = roomQuestions[qIdx];
+      const me = activeRoom.players?.[myUid];
+      if (!q || !me || me.lastAnsweredIndex === qIdx || selectedOption !== null) return;
+      if (idx < 0 || idx >= q.options.length) return;
+
+      setSelectedOption(idx);
+      const isCorrect = idx === q.correctIndex;
+      if (isCorrect) {
+        const nextStreak = roomStreak + 1;
+        setRoomStreak(nextStreak);
+        if (nextStreak >= 2) {
+          arenaAudio.playStreak(nextStreak);
+        } else {
+          arenaAudio.playCorrect();
+        }
+      } else {
+        setRoomStreak(0);
+        arenaAudio.playWrong();
+      }
+
+      const pointsEarned = isCorrect ? Math.round(100 + secondsLeft * 5) : 0;
+      try {
+        await updateDoc(doc(db, 'rooms', activeRoom.roomCode), {
+          [`players.${myUid}.score`]: me.score + pointsEarned,
+          [`players.${myUid}.correctCount`]: me.correctCount + (isCorrect ? 1 : 0),
+          [`players.${myUid}.lastAnsweredIndex`]: qIdx,
+          [`players.${myUid}.lastSelectedIndex`]: idx,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        console.error('[CustomMultiplayer] Submit answer failed:', err);
+        showToast('error', formatRoomFirebaseError(err, 'Failed to sync your answer.'));
+      }
+    },
+    [activeRoom, roomQuestions, myUid, selectedOption, roomStreak, secondsLeft, showToast]
+  );
+
+  // Desktop keyboard shortcuts (1-4) during live custom match
+  useEffect(() => {
     if (!activeRoom || activeRoom.status !== 'playing' || activeRoom.revealAnswer) return;
-    const qIdx = activeRoom.currentQuestionIndex ?? 0;
-    const q = roomQuestions[qIdx];
-    const me = activeRoom.players?.[myUid];
-    if (!q || !me || me.lastAnsweredIndex === qIdx || selectedOption !== null) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (['1', '2', '3', '4'].includes(e.key)) {
+        e.preventDefault();
+        void handleSubmitAnswer(Number(e.key) - 1);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeRoom, handleSubmitAnswer]);
 
-    setSelectedOption(idx);
-    const isCorrect = idx === q.correctIndex;
-    if (isCorrect) {
-      arenaAudio.playCorrect();
-    } else {
-      arenaAudio.playWrong();
+  // Reset room streak when leaving or starting a fresh waiting lobby
+  useEffect(() => {
+    if (!activeRoom || activeRoom.status === 'waiting') {
+      setRoomStreak(0);
     }
-
-    const pointsEarned = isCorrect ? Math.round(100 + secondsLeft * 5) : 0;
-    try {
-      await updateDoc(doc(db, 'rooms', activeRoom.roomCode), {
-        [`players.${myUid}.score`]: me.score + pointsEarned,
-        [`players.${myUid}.correctCount`]: me.correctCount + (isCorrect ? 1 : 0),
-        [`players.${myUid}.lastAnsweredIndex`]: qIdx,
-        [`players.${myUid}.lastSelectedIndex`]: idx,
-        updatedAt: serverTimestamp(),
-      });
-    } catch (err) {
-      console.error('[CustomMultiplayer] Submit answer failed:', err);
-      showToast('error', formatRoomFirebaseError(err, 'Failed to sync your answer.'));
-    }
-  };
+  }, [activeRoom]);
 
   const handleLeaveRoom = async () => {
     if (!activeRoom) {
@@ -848,7 +892,7 @@ export function CustomMultiplayer({
   if (activeRoom && activeRoom.status === 'finished') {
     const winner = sortedPlayers[0] || null;
     return (
-      <div className="max-w-2xl mx-auto space-y-5">
+      <div className="h-full scroll-inner md:overflow-visible max-w-2xl mx-auto space-y-5">
         {toastBanner}
         <div className="glass-panel-accent rounded-3xl p-6 sm:p-8 text-center space-y-5">
           <div className="mx-auto w-14 h-14 rounded-2xl bg-amber-500/15 border border-amber-400/40 flex items-center justify-center text-amber-400">
@@ -930,7 +974,7 @@ export function CustomMultiplayer({
     }
 
     return (
-      <div className="max-w-4xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-5">
+      <div className="h-full scroll-inner md:overflow-visible max-w-4xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-4 md:gap-5 content-start">
         {toastBanner}
         <div className="lg:col-span-8 space-y-4">
           <div className="glass-panel-accent rounded-3xl p-4 sm:p-5 flex items-center justify-between">
@@ -938,8 +982,16 @@ export function CustomMultiplayer({
               <div className="text-xs text-slate-400">
                 Room {activeRoom.roomCode} · {activeRoom.subjectName}
               </div>
-              <div className="font-mono-num text-sm sm:text-base font-bold text-white mt-0.5">
-                Question {qIdx + 1} of {roomQuestions.length}
+              <div className="font-mono-num text-sm sm:text-base font-bold text-white mt-0.5 flex items-center gap-2.5 flex-wrap">
+                <span>
+                  Question {qIdx + 1} of {roomQuestions.length}
+                </span>
+                {roomStreak >= 2 && (
+                  <span className="inline-flex items-center gap-1 rounded-lg bg-amber-500/18 border border-amber-400/45 px-2 py-0.5 text-xs font-bold text-amber-200">
+                    <Flame className="w-3.5 h-3.5 text-amber-400" />
+                    {roomStreak}x Streak
+                  </span>
+                )}
               </div>
             </div>
             <div
@@ -998,6 +1050,11 @@ export function CustomMultiplayer({
                       {String.fromCharCode(65 + idx)}
                     </span>
                     <span className="flex-1 leading-snug">{opt}</span>
+                    {!hasAnswered && !isReveal && (
+                      <kbd className="hidden lg:inline-flex items-center justify-center w-6 h-6 rounded-md bg-white/[0.04] border border-white/[0.1] font-mono-num text-[10px] font-semibold text-slate-400 shrink-0">
+                        {idx + 1}
+                      </kbd>
+                    )}
                     {isReveal && isCorrect && (
                       <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
                     )}
@@ -1081,7 +1138,7 @@ export function CustomMultiplayer({
         : activeRoom.roomCode;
 
     return (
-      <div className="max-w-3xl mx-auto space-y-5">
+      <div className="h-full scroll-inner md:overflow-visible max-w-3xl mx-auto space-y-4 md:space-y-5">
         {toastBanner}
         <div className="glass-panel-accent rounded-3xl p-5 sm:p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.08] pb-4">
@@ -1235,51 +1292,85 @@ export function CustomMultiplayer({
 
   // --- 4. Render Create / Join Custom Room Hub ---
   return (
-    <div className="space-y-5">
+    <div className="h-full flex flex-col min-h-0 gap-3 md:h-auto md:block md:space-y-5">
       {toastBanner}
-      <div className="flex items-center justify-between gap-4">
-        <div>
-          <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
-            Custom 1v1 &amp; Private Rooms
+      <div className="shrink-0 flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="font-display text-xl sm:text-3xl font-extrabold text-white tracking-tight">
+            Custom Rooms
           </h2>
-          <p className="text-sm text-slate-400">
-            Generate a 6-character invite code &amp; link to duel friends in real time.
+          <p className="text-xs sm:text-sm text-slate-400 truncate">
+            6-character invite code &amp; live 1v1 duels.
           </p>
         </div>
         <button
           type="button"
           onClick={onBack}
-          className="rounded-xl glass-panel hover:border-white/20 px-4 py-2 text-xs font-semibold text-slate-300 hover:text-white min-h-[42px] cursor-pointer"
+          className="shrink-0 rounded-xl glass-panel hover:border-white/20 px-4 py-2 text-xs font-semibold text-slate-300 hover:text-white min-h-[44px] md:min-h-[42px] cursor-pointer"
         >
           Back
         </button>
       </div>
 
+      {/* Mobile Create / Join Segmented Switcher */}
+      <div
+        role="tablist"
+        aria-label="Custom room actions"
+        className="md:hidden shrink-0 grid grid-cols-2 gap-1 p-1 rounded-2xl glass-panel"
+      >
+        {(
+          [
+            { id: 'join', label: 'Join Room' },
+            { id: 'create', label: 'Create Room' },
+          ] as const
+        ).map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            role="tab"
+            aria-selected={hubTab === t.id}
+            onClick={() => {
+              arenaAudio.playClick();
+              setHubTab(t.id);
+            }}
+            className={`min-h-[40px] rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+              hubTab === t.id ? 'btn-arena-primary text-white' : 'text-slate-400'
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
       {authReady && !firebaseUser && (
-        <div className="glass-panel-accent rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="text-xs text-cyan-100">
-            Sign in with Google (or we will attempt Guest Anonymous Auth) to host and join cross-device multiplayer rooms.
+        <div className="shrink-0 glass-panel-accent rounded-2xl p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="text-[11px] sm:text-xs text-cyan-100">
+            Sign in with Google to host and join cross-device multiplayer rooms.
           </div>
           <button
             type="button"
             onClick={() => void loginWithGoogle()}
-            className="rounded-xl bg-white hover:bg-slate-100 text-slate-900 px-4 py-2 text-xs font-semibold min-h-[40px] cursor-pointer"
+            className="rounded-xl bg-white hover:bg-slate-100 text-slate-900 px-3.5 py-2 text-xs font-semibold min-h-[40px] cursor-pointer"
           >
-            Sign In with Google
+            Sign In
           </button>
         </div>
       )}
 
       {(errorMsg || authError) && (
-        <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-4 py-3 text-xs text-rose-300 flex items-center gap-2">
+        <div className="shrink-0 rounded-xl bg-rose-500/10 border border-rose-500/30 px-3.5 py-2.5 text-xs text-rose-300 flex items-center gap-2">
           <AlertTriangle className="w-4 h-4 shrink-0" />
           <span>{errorMsg || authError}</span>
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+      <div className="flex-1 min-h-0 scroll-inner md:overflow-visible grid grid-cols-1 lg:grid-cols-12 gap-4 md:gap-5">
         {/* Create Room Panel */}
-        <div className="lg:col-span-7 glass-panel-accent rounded-3xl p-5 sm:p-6 space-y-5">
+        <div
+          className={`lg:col-span-7 glass-panel-accent rounded-2xl md:rounded-3xl p-4 sm:p-6 space-y-4 md:space-y-5 h-fit ${
+            hubTab === 'create' ? 'block' : 'hidden md:block'
+          }`}
+        >
           <h3 className="font-display text-lg font-bold text-white flex items-center gap-2">
             <Plus className="w-4 h-4 text-cyan-400" />
             Create Private Room
@@ -1372,7 +1463,11 @@ export function CustomMultiplayer({
         </div>
 
         {/* Join by Code + Open Rooms */}
-        <div className="lg:col-span-5 space-y-5">
+        <div
+          className={`lg:col-span-5 space-y-4 md:space-y-5 ${
+            hubTab === 'join' ? 'block' : 'hidden md:block'
+          }`}
+        >
           <div className="glass-panel-accent rounded-3xl p-5 sm:p-6 space-y-3">
             <h3 className="font-display text-lg font-bold text-white">Join Room by Code</h3>
             <div className="flex gap-2">

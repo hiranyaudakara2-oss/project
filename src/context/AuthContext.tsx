@@ -14,6 +14,7 @@ import {
   onSnapshot,
   serverTimestamp,
   setDoc,
+  updateDoc,
 } from 'firebase/firestore';
 import {
   auth,
@@ -58,6 +59,7 @@ interface AuthContextValue {
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
   syncLeaderboardSnapshot: (nextProfile: UserPublic) => Promise<void>;
+  toggleMusic: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -331,7 +333,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       dailyStreak: 0,
       lastDailyChallengeDate: '',
       soundEnabled: true,
-      musicEnabled: false,
+      musicEnabled: true,
       notificationsEnabled: true,
       isSuspended: false,
     };
@@ -365,6 +367,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     setProfile(guestProfile);
+    arenaAudio.setPreferences(guestProfile.soundEnabled, guestProfile.musicEnabled);
     setAuthReady(true);
     setProfileLoading(false);
   }, []);
@@ -372,6 +375,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const updateLocalProfile = useCallback((nextProfile: UserPublic) => {
     setProfile(nextProfile);
   }, []);
+
+  const toggleMusic = useCallback(async () => {
+    if (!profile) return;
+    const nextMusic = !profile.musicEnabled;
+    arenaAudio.setPreferences(profile.soundEnabled, nextMusic);
+    setProfile({ ...profile, musicEnabled: nextMusic });
+
+    if (!auth.currentUser) return;
+    try {
+      await updateDoc(doc(db, 'users', profile.uid), {
+        musicEnabled: nextMusic,
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      // Non-critical toggle sync; local audio preference already applied
+    }
+  }, [profile]);
 
   const logout = useCallback(async () => {
     arenaAudio.stopAmbientMusic();
@@ -401,6 +421,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         logout,
         refreshProfile,
         syncLeaderboardSnapshot,
+        toggleMusic,
       }}
     >
       {children}

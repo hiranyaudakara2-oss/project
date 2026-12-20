@@ -39,6 +39,7 @@ export function EventModeView({ profile, allQuestions, onBack }: EventModeViewPr
   const [nowMs, setNowMs] = useState(Date.now());
   const [playingEvent, setPlayingEvent] = useState<ArenaEvent | null>(null);
   const [eventQuestions, setEventQuestions] = useState<Question[]>([]);
+  const [mobileEventTab, setMobileEventTab] = useState<'events' | 'leaderboard'>('events');
 
   // Sync clock for accurate event start/end enforcement
   useEffect(() => {
@@ -145,20 +146,20 @@ export function EventModeView({ profile, allQuestions, onBack }: EventModeViewPr
   };
 
   return (
-    <div className="space-y-5">
-      <div className="flex items-center justify-between gap-4">
-        <div>
-          <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
+    <div className="h-full flex flex-col min-h-0 gap-3 md:h-auto md:block md:space-y-5">
+      <div className="shrink-0 flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="font-display text-xl sm:text-3xl font-extrabold text-white tracking-tight">
             Event Mode
           </h2>
-          <p className="text-sm text-slate-400">
-            Official scheduled tournaments with live countdowns and event podiums.
+          <p className="text-xs sm:text-sm text-slate-400 truncate">
+            Official tournaments with live countdowns &amp; podiums.
           </p>
         </div>
         <button
           type="button"
           onClick={onBack}
-          className="rounded-xl glass-panel hover:border-white/20 px-4 py-2 text-xs font-semibold text-slate-300 hover:text-white min-h-[42px] cursor-pointer"
+          className="shrink-0 rounded-xl glass-panel hover:border-white/20 px-4 py-2 text-xs font-semibold text-slate-300 hover:text-white min-h-[44px] md:min-h-[42px] cursor-pointer"
         >
           Back
         </button>
@@ -169,9 +170,43 @@ export function EventModeView({ profile, allQuestions, onBack }: EventModeViewPr
           No published events right now. Administrators schedule special tournaments here.
         </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          {/* Event Cards */}
-          <div className="lg:col-span-7 space-y-4">
+        <>
+          <div
+            role="tablist"
+            aria-label="Event sections"
+            className="md:hidden shrink-0 grid grid-cols-2 gap-1 p-1 rounded-2xl glass-panel"
+          >
+            {(
+              [
+                { id: 'events', label: `Events (${events.length})` },
+                { id: 'leaderboard', label: 'Leaderboard' },
+              ] as const
+            ).map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={mobileEventTab === t.id}
+                onClick={() => {
+                  arenaAudio.playClick();
+                  setMobileEventTab(t.id);
+                }}
+                className={`min-h-[40px] rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+                  mobileEventTab === t.id ? 'btn-arena-primary text-white' : 'text-slate-400'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex-1 min-h-0 scroll-inner md:overflow-visible grid grid-cols-1 lg:grid-cols-12 gap-4 md:gap-5">
+            {/* Event Cards */}
+            <div
+              className={`lg:col-span-7 space-y-4 ${
+                mobileEventTab === 'events' ? 'block' : 'hidden md:block'
+              }`}
+            >
             {events.map((evt) => {
               const status = getEventStatus(evt);
               const startMs = evt.startAt?.toMillis() || 0;
@@ -268,7 +303,11 @@ export function EventModeView({ profile, allQuestions, onBack }: EventModeViewPr
           </div>
 
           {/* Event Specific Leaderboard */}
-          <div className="lg:col-span-5 glass-panel rounded-3xl p-5 sm:p-6 space-y-4 h-fit">
+          <div
+            className={`lg:col-span-5 glass-panel rounded-2xl md:rounded-3xl p-4 sm:p-6 space-y-4 h-fit ${
+              mobileEventTab === 'leaderboard' ? 'block' : 'hidden md:block'
+            }`}
+          >
             <div className="flex items-center justify-between">
               <h3 className="font-display text-lg font-bold text-white flex items-center gap-2">
                 <Trophy className="w-4 h-4 text-amber-400" />
@@ -325,6 +364,7 @@ export function EventModeView({ profile, allQuestions, onBack }: EventModeViewPr
             )}
           </div>
         </div>
+        </>
       )}
     </div>
   );
